@@ -318,6 +318,48 @@
       "expected": {"outcome": "unknown", "code": "input_missing"}
     },
     {
+      "id": "text-fits-vertical-estimate-uses-the-measured-line-height-passes",
+      "kind": "text_fits_container",
+      "snapshot": {"elements": [{"id": "label", "bbox": {"x": 0, "y": 0, "w": 200, "h": 16}, "text": "Save changes", "font_size_px": 16, "line_height_px": 16, "scroll_width_px": 120}]},
+      "assertion": {"type": "text_fits_container", "element": "label"},
+      "expected": {"outcome": "passed", "code": null}
+    },
+    {
+      "id": "text-fits-vertical-estimate-box-shorter-than-the-measured-line-height-fails",
+      "kind": "text_fits_container",
+      "snapshot": {"elements": [{"id": "label", "bbox": {"x": 0, "y": 0, "w": 200, "h": 18}, "text": "Save changes", "line_height_px": 20, "scroll_width_px": 120}]},
+      "assertion": {"type": "text_fits_container", "element": "label"},
+      "expected": {"outcome": "failed", "code": null}
+    },
+    {
+      "id": "text-fits-vertical-estimate-ceiled-line-height-above-the-box-fails",
+      "kind": "text_fits_container",
+      "snapshot": {"elements": [{"id": "label", "bbox": {"x": 0, "y": 0, "w": 200, "h": 16}, "text": "Save changes", "line_height_px": 16.4, "scroll_width_px": 120}]},
+      "assertion": {"type": "text_fits_container", "element": "label"},
+      "expected": {"outcome": "failed", "code": null}
+    },
+    {
+      "id": "text-fits-vertical-estimate-ceiled-line-height-equal-to-the-box-passes",
+      "kind": "text_fits_container",
+      "snapshot": {"elements": [{"id": "label", "bbox": {"x": 0, "y": 0, "w": 200, "h": 17}, "text": "Save changes", "line_height_px": 16.4, "scroll_width_px": 120}]},
+      "assertion": {"type": "text_fits_container", "element": "label"},
+      "expected": {"outcome": "passed", "code": null}
+    },
+    {
+      "id": "text-fits-vertical-estimate-zero-line-height-falls-back-to-the-font-size",
+      "kind": "text_fits_container",
+      "snapshot": {"elements": [{"id": "label", "bbox": {"x": 0, "y": 0, "w": 200, "h": 16}, "text": "Save changes", "font_size_px": 16, "line_height_px": 0, "scroll_width_px": 120}]},
+      "assertion": {"type": "text_fits_container", "element": "label"},
+      "expected": {"outcome": "failed", "code": null}
+    },
+    {
+      "id": "text-fits-vertical-estimate-negative-line-height-falls-back-to-the-font-size",
+      "kind": "text_fits_container",
+      "snapshot": {"elements": [{"id": "label", "bbox": {"x": 0, "y": 0, "w": 200, "h": 16}, "text": "Save changes", "font_size_px": 16, "line_height_px": -4, "scroll_width_px": 120}]},
+      "assertion": {"type": "text_fits_container", "element": "label"},
+      "expected": {"outcome": "failed", "code": null}
+    },
+    {
       "id": "text-fits-element-without-text-is-unknown",
       "kind": "text_fits_container",
       "snapshot": {"elements": [{"id": "label", "bbox": {"x": 0, "y": 0, "w": 200, "h": 20}, "scroll_width_px": 120, "scroll_height_px": 20}]},

@@ -115,12 +115,19 @@ pub enum Assertion {
     /// Horizontal: `scroll_width_px > bbox.w` means the laid-out text is
     /// wider than the box showing it, i.e. it is ellipsised or clipped.
     /// Vertical: `scroll_height_px > bbox.h` means it is taller than the box.
-    /// Without `scroll_height_px` the vertical arm falls back to an ESTIMATE:
-    /// `bbox.h` shorter than ~1.5x `font_size_px` fails.
+    /// Without `scroll_height_px` the vertical arm falls back to an ESTIMATE
+    /// that the box holds at least one line: `bbox.h` shorter than the
+    /// element's measured `line_height_px` fails, and without that, `bbox.h`
+    /// shorter than ~1.5x `font_size_px` fails. Both are estimates — neither
+    /// measures the content, so neither sees a label that wrapped onto a
+    /// second line — but the measured line height is the better one: a
+    /// `leading-none` label exactly as tall as its font passes it, where the
+    /// 1.5x guess would call it clipped.
     ///
     /// A failure on either arm fails the assertion, even when the other arm
     /// measured nothing. Otherwise an arm that measured nothing — no
-    /// `scroll_width_px`, or neither `scroll_height_px` nor `font_size_px` —
+    /// `scroll_width_px`, or no `scroll_height_px`, no finite positive
+    /// `line_height_px` and no `font_size_px` —
     /// makes it `unknown{input_missing}` rather than a pass, because a silent
     /// pass on an un-measured axis is what let truncated labels through
     /// before. An element that carries no text is `unknown{input_missing}`
@@ -858,10 +865,14 @@ pub struct AssertionResult {
     /// is the one place in this evaluator where `None` is a KNOWN GAP in this
     /// field's coverage rather than a claim of exactness. When the snapshot
     /// carries no `scroll_height_px`, the vertical arm thresholds `bbox.h`
-    /// against a hard-coded `font_size_px * 1.5` line-height guess, and its
-    /// own detail says "text likely clipped" or "estimated". It states
-    /// `None` because `1.5` is an unmeasured constant: deriving a number from
-    /// it would manufacture exactly the precision this field exists to avoid.
+    /// against one line: the measured `line_height_px` when the snapshot
+    /// carries it, else a hard-coded `font_size_px * 1.5` line-height guess,
+    /// and its own detail says "text likely clipped" or "estimated", naming
+    /// which was used. It states `None` in both cases: `1.5` is an unmeasured
+    /// constant, and even a measured line height stands in for the content
+    /// height it does not measure (a wrapped second line is invisible to it),
+    /// so deriving a number from either would manufacture exactly the
+    /// precision this field exists to avoid.
     /// The measured arms (`scroll_width_px` and `scroll_height_px` against
     /// the box) are genuinely exact, so a producer that sends
     /// `scroll_height_px` closes the gap for its elements.
@@ -1651,7 +1662,8 @@ fn eval_text_fits(element: String, ctx: &EvalContext<'_>) -> AssertionResult {
     // `truncate` / `text-overflow: ellipsis` label whose name is cut to a
     // fragment), VERTICAL is `scroll_height_px` against it. Only the vertical
     // arm has a fallback, an estimate from the font size, kept for producers
-    // that do not send `scroll_height_px` yet.
+    // that do not send `scroll_height_px` yet: the measured line height when
+    // there is one, else the font size.
     // No text is nothing to fit, and nothing was checked: unknown, never a
     // vacuous pass (plan 2026-11-09 Phase 0 — a verdict is never read off an
     // absence). The conformance fixture pins this for every port.
@@ -1703,12 +1715,15 @@ fn eval_text_fits(element: String, ctx: &EvalContext<'_>) -> AssertionResult {
         }
     }
 
-    // --- Vertical: measured; else estimated from the font size; else not at all. ---
-    let vertical = match (el.scroll_height_px, el.font_size_px) {
-        // The measurement decides alone. The estimate is not consulted even
-        // when it disagrees: a `leading-none` label is exactly as tall as its
+    // --- Vertical: measured; else estimated from the line height, then the
+    // font size; else not at all. ---
+    // A line height that is not a finite positive length measures nothing.
+    let line_height = el.line_height_px.filter(|lh| lh.is_finite() && *lh > 0.0);
+    let vertical = match (el.scroll_height_px, line_height, el.font_size_px) {
+        // The measurement decides alone. The estimates are not consulted even
+        // when they disagree: a `leading-none` label is exactly as tall as its
         // font, which the 1.5x guess would call clipped.
-        (Some(sh), _) => {
+        (Some(sh), _, _) => {
             if sh > box_h {
                 return AssertionResult::fail(
                     assertion,
@@ -1721,20 +1736,36 @@ fn eval_text_fits(element: String, ctx: &EvalContext<'_>) -> AssertionResult {
             }
             VerticalFit::Measured
         }
-        (None, Some(size)) => {
+        // The box must hold at least one line, at the element's own measured
+        // line height.
+        (None, Some(lh), _) => {
+            let needed = lh.ceil() as u32;
+            if box_h < needed {
+                return AssertionResult::fail(
+                    assertion,
+                    format!(
+                        "element height {box_h} px is less than its measured line height \
+                         {lh}px ({needed} px expected for one line) — text likely clipped"
+                    ),
+                );
+            }
+            VerticalFit::EstimatedFromLineHeight
+        }
+        (None, None, Some(size)) => {
             // Reasonable upper bound: text line height is ~font_size * 1.5.
             let needed = (size * 1.5).ceil() as u32;
             if box_h < needed {
                 return AssertionResult::fail(
                     assertion,
                     format!(
-                        "element height {box_h} px is less than ~1.5×{size}px font ({needed} px expected) — text likely clipped"
+                        "element height {box_h} px is less than ~1.5×{size}px font ({needed} px \
+                         expected; estimated, no `line_height_px` measured) — text likely clipped"
                     ),
                 );
             }
-            VerticalFit::Estimated
+            VerticalFit::EstimatedFromFontSize
         }
-        (None, None) => VerticalFit::Unmeasured,
+        (None, None, None) => VerticalFit::Unmeasured,
     };
 
     // Neither arm failed. Pass only when both of them looked: an arm that
@@ -1743,10 +1774,17 @@ fn eval_text_fits(element: String, ctx: &EvalContext<'_>) -> AssertionResult {
     let horizontal_measured = el.scroll_width_px.is_some();
     match (horizontal_measured, vertical) {
         (true, VerticalFit::Measured) => AssertionResult::pass(assertion),
-        (true, VerticalFit::Estimated) => AssertionResult::pass_with(
+        (true, VerticalFit::EstimatedFromLineHeight) => AssertionResult::pass_with(
+            assertion,
+            "horizontal fit measured; vertical fit ESTIMATED as one line at the measured \
+             `line_height_px`, because the snapshot carries no `scroll_height_px` for this \
+             element",
+        ),
+        (true, VerticalFit::EstimatedFromFontSize) => AssertionResult::pass_with(
             assertion,
             "horizontal fit measured; vertical fit ESTIMATED from the font size (~1.5x), \
-             because the snapshot carries no `scroll_height_px` for this element",
+             because the snapshot carries no `scroll_height_px` and no positive `line_height_px` \
+             for this element",
         ),
         (_, _) => {
             let mut unmeasured = Vec::with_capacity(2);
@@ -1754,7 +1792,10 @@ fn eval_text_fits(element: String, ctx: &EvalContext<'_>) -> AssertionResult {
                 unmeasured.push("horizontal fit (no `scroll_width_px`)");
             }
             if vertical == VerticalFit::Unmeasured {
-                unmeasured.push("vertical fit (neither `scroll_height_px` nor `font_size_px`)");
+                unmeasured.push(
+                    "vertical fit (no `scroll_height_px`, no positive `line_height_px` and no \
+                     `font_size_px`)",
+                );
             }
             AssertionResult::unknown(
                 assertion,
@@ -1774,9 +1815,12 @@ fn eval_text_fits(element: String, ctx: &EvalContext<'_>) -> AssertionResult {
 enum VerticalFit {
     /// `scroll_height_px` against the box.
     Measured,
+    /// One line at the measured `line_height_px` against the box: an
+    /// estimate, since the content height itself was not measured.
+    EstimatedFromLineHeight,
     /// The `font_size_px * 1.5` fallback.
-    Estimated,
-    /// Neither input was on the snapshot.
+    EstimatedFromFontSize,
+    /// None of the inputs was on the snapshot.
     Unmeasured,
 }
 
