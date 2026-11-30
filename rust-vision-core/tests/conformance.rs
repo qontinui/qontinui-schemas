@@ -58,6 +58,13 @@
 //!   else with `ceil(font_size_px * 1.5)`. The `*-ceiled-box-*`
 //!   cases pin both sides of the boundary, and the `*-fractional-*` ones that
 //!   the ceiling is taken of the unrounded size.
+//! - `no_clipping` compares each child with its nearest CLIPPING ancestor: it
+//!   walks the `parent_id` chain, skipping every ancestor whose
+//!   `clips_children` is `false`, and compares with the first one that is
+//!   `true` or absent — if that one is registered and has a bbox, else with
+//!   nothing. A chain with no such ancestor, one stopped by an id naming no
+//!   element, and one that cycles back to the child compare nothing. Ids
+//!   resolve first-wins.
 //! - The geometry kinds (`no_overlap`, `element_above`, `no_clipping`) snap
 //!   each EDGE to the nearest pixel: `left = round(x)`, `top = round(y)`,
 //!   `right = round(x + w)`, `bottom = round(y + h)`, with `x + w` and `y + h`
