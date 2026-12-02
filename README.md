@@ -1,14 +1,22 @@
 # qontinui-schemas
 
-Shared Pydantic schemas for the Qontinui ecosystem.
+Shared type contracts for the [Qontinui](https://github.com/qontinui/qontinui) software factory.
+
+Qontinui is a **software factory**: AI agents develop software autonomously and in parallel against a **digital twin of the software-development process** (served by coord), built on a mathematical model of that process (observation space, transitions, effects, verification credibility; formalised in [qontinui-research](https://github.com/qontinui/qontinui-research)) and governed by served policy, gates and evidence. The project *started* as model-based GUI automation ([Spinak 2025, "Model-Based GUI Automation"](https://link.springer.com/article/10.1007/s10270-025-01319-9), SoSyM); that is its origin, not its focus.
 
 ## Overview
 
-This package provides schema definitions used across multiple Qontinui services:
-- **qontinui-web** - Web application frontend/backend
-- **qontinui-api** - Computer vision API services
-- **qontinui-runner** - Desktop runner application
-- **qontinui** - Core automation library
+This repo holds the types that the factory's services exchange, in three language bindings:
+
+- **Rust** (`rust/`, crate `qontinui-types`) - the source of truth for the wire types (findings, work/run records, agent commands, scheduler, memory, execution, and more), plus `rust-runner-client`, `code-graph` and `ci-exec`
+- **TypeScript** (`ts/`, `@qontinui/shared-types`) - generated bindings consumed by qontinui-web and qontinui-runner
+- **Python** (`src/qontinui_schemas/`, package `qontinui-schemas`) - Pydantic models, partly generated, consumed by qontinui-web's backend and other Python services
+
+Consumers include:
+- **qontinui-web** - operator console, plan library and memory API (frontend and backend)
+- **qontinui-runner** - the machine-local runner that hosts agent sessions
+- **qontinui-coord** - the digital twin and merge authority
+- **qontinui** - the core GUI-automation library (the workflow/action config models below originate there)
 
 ## CI schema drift check
 
@@ -26,7 +34,7 @@ This repo is standalone. The workflow does not assume a `qontinui-root` mono-rep
 
 ## Why This Package Exists
 
-The schema definitions need to be shared across multiple services, but the main `qontinui` package has heavy dependencies (PyTorch, Transformers, OpenCV, etc.). This lightweight package extracts just the Pydantic schemas with minimal dependencies, allowing web services and APIs to use the same schema definitions without pulling in ML libraries.
+The schema definitions need to be shared across multiple services and languages, but the main `qontinui` package has heavy dependencies (PyTorch, Transformers, OpenCV, etc.). This lightweight package extracts just the schemas with minimal dependencies, allowing web services and APIs to use the same definitions without pulling in ML libraries.
 
 ## Installation
 
@@ -49,76 +57,29 @@ poetry add qontinui-schemas
 
 ## Usage
 
-### Import Configuration Schemas
+Python models are imported from their subpackages, for example:
 
 ```python
-from qontinui_schemas.config.models import (
-    Action,
-    WorkflowConfig,
-    ClickConfig,
-    FindConfig,
-)
-
-# Create an action
-action = Action(
-    name="click_button",
-    type="click",
-    config=ClickConfig(
-        target={"type": "image", "path": "button.png"}
-    )
-)
-```
-
-### Import Property Groups
-
-```python
-from qontinui_schemas.config.property_groups import (
-    CoreProperties,
-    VisionProperties,
-    TimingProperties,
-)
-
-# Use property groups
-vision_props = VisionProperties(
-    threshold=0.8,
-    grayscale=True
-)
-```
-
-### Import RAG Models
-
-```python
-from qontinui_schemas.rag.models import (
-    SearchResult,
-    DocumentChunk,
-)
-
-# Use RAG models
-result = SearchResult(
-    text="Example result",
-    score=0.95
-)
+from qontinui_schemas.config.models.action import Action
+from qontinui_schemas.config.property_groups import CoreProperties, VisionProperties
+from qontinui_schemas.task_run import TaskRunCreate, TaskRunResponse
+from qontinui_schemas.findings import FindingCreate, FindingDetail
 ```
 
 ## Package Structure
 
 ```
 qontinui-schemas/
-├── src/
-│   └── qontinui_schemas/
-│       ├── config/
-│       │   ├── models/          # Workflow and action schemas
-│       │   │   ├── action.py
-│       │   │   ├── workflow.py
-│       │   │   ├── mouse_actions.py
-│       │   │   ├── keyboard_actions.py
-│       │   │   └── ...
-│       │   └── property_groups/  # Reusable property groups
-│       │       ├── core_properties.py
-│       │       ├── vision_properties.py
-│       │       └── ...
-│       └── rag/
-│           └── models.py         # RAG-related schemas
+├── rust/                    # qontinui-types: source of truth for wire types
+├── ts/                      # @qontinui/shared-types (generated TypeScript)
+├── src/qontinui_schemas/    # Python package
+│   ├── generated/           # generated from the Rust crate (see drift check)
+│   ├── config/              # workflow/action config models and property groups (GUI-automation origin)
+│   ├── findings/  task_run/ events/  execution/  discovery/  extraction/ ...
+│   └── rag/                 # RAG-related schemas
+├── rust-runner-client/      # Rust client for the runner's API
+├── rust-vision-core/        # vision-audit analyzer (MIT)
+├── glossary/                # the one product glossary
 ├── pyproject.toml
 └── README.md
 ```
@@ -153,26 +114,19 @@ poetry run mypy src/
 
 ## Schema Categories
 
-### Configuration Models (`config/models/`)
-- **Actions**: Click, Type, Find, Wait, etc.
-- **Workflows**: Workflow configuration and execution
-- **Control Flow**: If/Else, Loops, State transitions
-- **Data Operations**: Variables, expressions, data manipulation
-- **Targets**: Image, text, coordinate-based targets
-- **Search**: Pattern matching and search options
+The Python package is organised by domain; browse `src/qontinui_schemas/` for the full set. Notable groups:
+
+- **Findings and task runs** (`findings/`, `task_run/`) - records of what agent sessions found and ran
+- **Events, execution, discovery, extraction** (`events/`, `execution/`, `discovery/`, `extraction/`) - runtime and observation payloads
+- **RAG models** (`rag/`) - search results, document chunks, vector metadata
+
+### Configuration Models (`config/models/`, GUI-automation origin)
+
+Workflow and action configuration shared with [qontinui](https://github.com/qontinui/qontinui): actions (mouse, keyboard, find, shell, code), workflows, control flow, data operations, state machines, search options.
 
 ### Property Groups (`config/property_groups/`)
-- **CoreProperties**: Essential settings (name, enabled, monitor)
-- **VisionProperties**: Computer vision settings (threshold, grayscale)
-- **TimingProperties**: Delays, timeouts, retries
-- **DisplayProperties**: UI display settings
-- **LoggingProperties**: Logging configuration
-- **DebugProperties**: Debug mode settings
 
-### RAG Models (`rag/`)
-- **SearchResult**: Search result metadata
-- **DocumentChunk**: Document chunking information
-- **VectorMetadata**: Vector database metadata
+Reusable property groups: core, vision, timing, input, output, display, logging and debug properties.
 
 ## Contributing
 
@@ -186,7 +140,8 @@ Licensed under the GNU Affero General Public License v3.0 or later (AGPL-3.0-or-
 
 ## Related Projects
 
-- [qontinui](https://github.com/qontinui/qontinui) - Core automation library
-- [qontinui-web](https://github.com/qontinui/qontinui-web) - Web application
-- [qontinui-api](https://github.com/qontinui/qontinui-api) - Computer vision API
-- [qontinui-runner](https://github.com/qontinui/qontinui-runner) - Desktop runner
+- [qontinui-coord](https://github.com/qontinui/qontinui-coord) - the digital twin of the development process and merge authority
+- [qontinui-web](https://github.com/qontinui/qontinui-web) - operator console, plan library, memory API
+- [qontinui-runner](https://github.com/qontinui/qontinui-runner) - machine-local runner hosting agent sessions
+- [qontinui-research](https://github.com/qontinui/qontinui-research) - the mathematical model behind the factory
+- [qontinui](https://github.com/qontinui/qontinui) - core GUI-automation library
