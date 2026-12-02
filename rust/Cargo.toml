@@ -5,8 +5,12 @@ description = "Canonical DTO types for Qontinui. Rust is the source of truth; Ty
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+# Consumed through path dependencies only; not published to crates.io
+# (retired 2026-12-02, coord finding 42793afc). release-please still bumps
+# the version, which sibling-pin-check.sh compares with consumers' Cargo.lock.
+publish = false
 # These repo tests read files outside this package (../fleet-nouns.toml,
-# ../glossary/terms.toml); shipped in the .crate they could only fail.
+# ../glossary/terms.toml); in a packaged .crate they could only fail.
 exclude = [
   "tests/fleet_nouns_vocabulary.rs",
   "tests/glossary_source.rs",

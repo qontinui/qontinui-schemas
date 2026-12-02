@@ -8,9 +8,13 @@ name: release-please
 # or — when an existing release PR is merged — creates per-component
 # tags like `rust-v0.1.2`, `rust-runner-client-v0.1.0`, `ts-v0.2.4`.
 #
-# Those tags are consumed by the per-language publish workflows:
-#   rust-v*, rust-runner-client-v*  → publish-rust.yml (cargo publish)
+# Only the TypeScript tags are consumed by a publish workflow:
 #   ts-v*                            → publish.yml      (npm publish)
+# The Rust tags (rust-v*, rust-runner-client-v*) publish nothing: the
+# Rust crates are consumed by path dependency only and are not published
+# to crates.io (retired 2026-12-02, coord finding 42793afc). Their version
+# bumps still matter — sibling-pin-check.sh compares each crate's
+# [package] version against its consumers' Cargo.lock.
 #
 # The release PR MUST require explicit human merge — do not enable
 # auto-merge on release-please PRs (per qontinui-dev-notes/
