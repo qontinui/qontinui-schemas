@@ -49,6 +49,7 @@
 //! no way to report without having been handed the capture slot. Re-breaking
 //! this requires deleting a type, not reordering two lines.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -917,13 +918,14 @@ fn build_step_command(
 /// manifest, so the shim path cannot smuggle shell syntax.
 ///
 /// `removals` are taken out of the inherited environment FIRST (the step env
-/// scrub, see [`crate::model::scrub`]); `envs` are applied after, so an
-/// executor-owned value such as `CLAUDE_CONFIG_DIR` is set, not removed.
+/// scrub, see [`crate::model::scrub`]), each under the spelling it was
+/// inherited with; `envs` are applied after, so an executor-owned value such
+/// as `CLAUDE_CONFIG_DIR` is set, not removed.
 fn spawn_step_child(
     process: &dyn ProcessSpawn,
     step: &CiStep,
     cwd: &Path,
-    removals: &[String],
+    removals: &[OsString],
     envs: &[(String, String)],
 ) -> Result<tokio::process::Child, String> {
     let apply = |cmd: &mut tokio::process::Command| {
@@ -1157,15 +1159,46 @@ async fn run_step(
 }
 
 /// Per-line pump for one stream.
+///
+/// Reads the bytes up to each `\n` and renders them lossily, so a line that
+/// is not valid UTF-8 shows with U+FFFD in place of the bad bytes and the
+/// pump goes on. (`lines()` returns `InvalidData` there: the pump ended, the
+/// rest of the log was dropped silently, and a step still writing met a
+/// closed read end and died of SIGPIPE.) A final line with no trailing `\n`
+/// is still logged. Any other read error is logged once, and the rest of the
+/// stream is drained unlogged so the writer is never cut off.
 async fn pump_lines<R: tokio::io::AsyncRead + Unpin + Send + 'static>(
     stream: R,
     sink: Arc<dyn LogSink>,
     step_name: String,
     stream_tag: &'static str,
 ) {
-    let mut lines = BufReader::new(stream).lines();
-    while let Ok(Some(line)) = lines.next_line().await {
-        sink.push(&format!("[{step_name}:{stream_tag}] {line}"));
+    let mut reader = BufReader::new(stream);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match reader.read_until(b'\n', &mut buf).await {
+            Ok(0) => break,
+            Ok(_) => {
+                if buf.last() == Some(&b'\n') {
+                    buf.pop();
+                    if buf.last() == Some(&b'\r') {
+                        buf.pop();
+                    }
+                }
+                let line = String::from_utf8_lossy(&buf);
+                sink.push(&format!("[{step_name}:{stream_tag}] {line}"));
+            }
+            Err(e) => {
+                sink.push(&format!(
+                    "[ci-node] step {step_name} {stream_tag} read error: {e}"
+                ));
+                // Keep draining so a step still writing is never cut off by a
+                // closed read end (SIGPIPE); what it writes now is discarded.
+                let _ = tokio::io::copy(&mut reader, &mut tokio::io::sink()).await;
+                break;
+            }
+        }
     }
 }
 
@@ -1410,21 +1443,23 @@ mod tests {
         std::fs::write(primary.join("keep.txt"), "primary").unwrap();
 
         let mut workspace = DispatchWorkspace::new(&base, repo, dispatch_id, Arc::new(PlainSpawn));
-        workspace.services = ServiceStack::for_test(
-            dispatch_id,
-            Some("qontinui-no-such-container-runtime"),
-            &["qontinui-ci-0198f2b4-2222-7aaa-bbbb-cccccccccccc-redis"],
-        );
         // Held across the move, because `cleanup` consumes the workspace and
         // the point of this test is what cleanup DID, not what it left behind.
-        let removals = workspace.services.removal_log();
+        // The recorder logs a removal only when its child actually runs.
+        let recorder = crate::services::recording_spawn::RecordingSpawn::new();
+        workspace.services = ServiceStack::for_test(
+            dispatch_id,
+            recorder.clone(),
+            Some("docker"),
+            &["qontinui-ci-0198f2b4-2222-7aaa-bbbb-cccccccccccc-redis"],
+        );
         workspace.cleanup(ResultReported::for_test()).await;
 
         // The services half: cleanup must have issued the forced removal. Its
         // name says "tears down services", so it has to assert that — the
         // earlier version asserted only on the directory.
         assert_eq!(
-            removals.lock().unwrap().clone(),
+            recorder.removals(),
             vec![vec![
                 "rm".to_string(),
                 "-f".to_string(),
@@ -1485,6 +1520,42 @@ mod tests {
     }
 
     // ── End to end, through the public entry point, on a real git repo ──
+
+    /// One lock for every test here that plants a process env var or runs a
+    /// step that prints the env. The process env is shared by every test in
+    /// the binary, so without it a test printing the env inherits another
+    /// test's planted name, and its output carries a line it never expected
+    /// (a non-UTF-8 name shows as U+FFFD and does not stop the output pump),
+    /// failing that test with no code defect behind it. A tokio mutex because the
+    /// guard is held across `.await`, and it has no poisoning, so a failed
+    /// holder does not fail every later one.
+    static PROCESS_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// Process env vars planted for one test, removed when this drops — on
+    /// the normal path and on a panic alike, so a failing test cannot leak a
+    /// planted name into the tests that run after it.
+    struct PlantedEnv(Vec<std::ffi::OsString>);
+
+    impl PlantedEnv {
+        fn plant<K: AsRef<std::ffi::OsStr>, V: AsRef<std::ffi::OsStr>>(
+            pairs: impl IntoIterator<Item = (K, V)>,
+        ) -> Self {
+            let mut keys = Vec::new();
+            for (k, v) in pairs {
+                std::env::set_var(k.as_ref(), v);
+                keys.push(k.as_ref().to_os_string());
+            }
+            PlantedEnv(keys)
+        }
+    }
+
+    impl Drop for PlantedEnv {
+        fn drop(&mut self) {
+            for k in &self.0 {
+                std::env::remove_var(k);
+            }
+        }
+    }
 
     /// `(conclusion, "name=conclusion" per step, reason)` per verdict filed.
     type Filed = Arc<std::sync::Mutex<Vec<(Conclusion, Vec<String>, Option<String>)>>>;
@@ -2041,6 +2112,66 @@ command = ["git", "--version"]
             .collect()
     }
 
+    /// Arming sentinel for the output pump: a line that is not valid UTF-8
+    /// shows in the log with U+FFFD in place of the bad byte, and every line
+    /// after it is still logged. The old `lines()` pump ended at the first
+    /// such line and dropped the rest of the step's output silently.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_non_utf8_line_shows_as_a_replacement_character_and_the_log_goes_on() {
+        let (_tmp, root, head) = repo_with(
+            r#"version = 1
+[[steps]]
+name = "bytes"
+command = ["printf", 'a\n\377\nb\n']
+"#,
+        );
+        let (c, rec) = run(&root, &head, None).await;
+        let lines = rec.lines.lock().unwrap().clone();
+        assert_eq!(c, Conclusion::Success, "{lines:#?}");
+        let out = step_out(&lines, "bytes");
+        assert_eq!(out.len(), 3, "{lines:#?}");
+        assert_eq!(out[0], "a", "{lines:#?}");
+        assert_eq!(out[1], "\u{FFFD}", "{lines:#?}");
+        assert_eq!(out[2], "b", "{lines:#?}");
+    }
+
+    /// A step that keeps writing past a non-UTF-8 line, well beyond the pipe
+    /// buffer, still succeeds and its whole log arrives: the pump keeps
+    /// draining the pipe, so the writer is never cut off by a closed read end.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_step_writing_past_a_non_utf8_line_succeeds_with_its_whole_log() {
+        let (_tmp, root, head) = repo_with(
+            r#"version = 1
+[[steps]]
+name = "flood"
+command = ["sh", "-c", "printf 'x\\377\\n'; seq 1 40000"]
+"#,
+        );
+        let (c, rec) = run(&root, &head, None).await;
+        let lines = rec.lines.lock().unwrap().clone();
+        let out = step_out(&lines, "flood");
+        let ci_node: Vec<&String> = lines
+            .iter()
+            .filter(|l| l.starts_with("[ci-node]"))
+            .collect();
+        assert_eq!(
+            c,
+            Conclusion::Success,
+            "out lines: {}, last: {:?}, ci-node lines: {ci_node:#?}",
+            out.len(),
+            out.last()
+        );
+        assert_eq!(out.len(), 40001, "last: {:?}", out.last());
+        assert_eq!(out[0], "x\u{FFFD}", "{lines:#?}");
+        assert!(
+            ci_node.iter().all(|l| !l.contains("read error")),
+            "{ci_node:#?}"
+        );
+        assert_eq!(out.last(), Some(&"40000"));
+    }
+
     /// The arming sentinel: on a host with no broker a `model = true` step
     /// still runs, with `QONTINUI_CI_MODEL_REFUSED=host_has_no_broker` and no
     /// model variables; a plain step gets neither. Every step gets the
@@ -2048,6 +2179,7 @@ command = ["git", "--version"]
     #[cfg(unix)]
     #[tokio::test]
     async fn a_model_step_on_a_host_with_no_broker_runs_with_the_refusal() {
+        let _env = PROCESS_ENV_LOCK.lock().await;
         let (_tmp, root, head) = repo_with(&format!(
             "version = 1\n{MODEL_TABLE}[[steps]]\nname = \"plain\"\ncommand = [\"env\"]\n\
              [[steps]]\nname = \"llm\"\ncommand = [\"env\"]\nmodel = true\n"
@@ -2081,23 +2213,21 @@ command = ["git", "--version"]
     #[cfg(unix)]
     #[tokio::test]
     async fn the_scrub_strips_inherited_credentials_and_every_step_gets_an_empty_config_dir() {
-        let planted: Vec<String> = crate::model::MODEL_CREDENTIAL_ENV
-            .iter()
-            .map(|k| k.to_string())
-            .chain(["DOCS_EVAL_MODEL_CMD".to_string()])
-            .collect();
-        for k in &planted {
-            std::env::set_var(k, format!("inherited-leak-{k}"));
-        }
+        let _env = PROCESS_ENV_LOCK.lock().await;
+        let planted = PlantedEnv::plant(
+            crate::model::MODEL_CREDENTIAL_ENV
+                .iter()
+                .copied()
+                .chain(["DOCS_EVAL_MODEL_CMD"])
+                .map(|k| (k, format!("inherited-leak-{k}"))),
+        );
         let (_tmp, root, head) = repo_with(
             "version = 1\n[[steps]]\nname = \"s1\"\ncommand = [\"env\"]\n\
              [[steps]]\nname = \"s2\"\ncommand = [\"sh\", \"-c\", \"ls -A $CLAUDE_CONFIG_DIR; touch $CLAUDE_CONFIG_DIR/planted; echo S2-DONE\"]\n\
              [[steps]]\nname = \"s3\"\ncommand = [\"sh\", \"-c\", \"ls -A $CLAUDE_CONFIG_DIR; echo S3-DONE\"]\n",
         );
         let (c, rec) = run(&root, &head, None).await;
-        for k in &planted {
-            std::env::remove_var(k);
-        }
+        drop(planted);
         assert_eq!(c, Conclusion::Success, "{:#?}", rec.lines.lock().unwrap());
         let lines = rec.lines.lock().unwrap().clone();
         let s1 = step_out(&lines, "s1");
@@ -2123,13 +2253,13 @@ command = ["git", "--version"]
     #[cfg(unix)]
     #[tokio::test]
     async fn arming_an_inherited_model_command_never_reaches_a_ci_step() {
-        const KEY: &str = "ARMING_PROBE_MODEL_CMD";
-        std::env::set_var(KEY, "arming-planted-model-cmd");
+        let _env = PROCESS_ENV_LOCK.lock().await;
+        let planted = PlantedEnv::plant([("ARMING_PROBE_MODEL_CMD", "arming-planted-model-cmd")]);
         let (_tmp, root, head) = repo_with(
             "version = 1\n[[steps]]\nname = \"probe\"\ncommand = [\"sh\", \"-c\", \"echo seen=${ARMING_PROBE_MODEL_CMD:-absent}; echo cfg=${CLAUDE_CONFIG_DIR:-unset}\"]\n",
         );
         let (c, rec) = run(&root, &head, None).await;
-        std::env::remove_var(KEY);
+        drop(planted);
         let lines = rec.lines.lock().unwrap().clone();
         assert_eq!(c, Conclusion::Success, "{lines:#?}");
         assert!(
@@ -2141,6 +2271,88 @@ command = ["git", "--version"]
                 .iter()
                 .any(|l| l.contains("cfg=") && l.ends_with(".ci-claude-config")),
             "the step did not get the pinned empty CLAUDE_CONFIG_DIR: {lines:#?}"
+        );
+    }
+
+    /// Arming test for an inherited `*_MODEL_CMD` whose name is NOT valid
+    /// Unicode, entered where production enters the scrub: `run` drives
+    /// `run_dispatch` -> `run_step` -> `current_step_env_removals`. Removing
+    /// such a key under its lossy spelling removes a different variable, and
+    /// the real one reaches the step.
+    ///
+    /// The probe runs `awk` DIRECTLY, since a POSIX shell may drop a name it
+    /// cannot represent, and it matches with `index()` rather than a regex so
+    /// the invalid byte meets no locale-dependent matcher. It prints NAMES
+    /// only: the control's own name, and a fixed marker for any other
+    /// `ARMING_NU*` name, because the raw name is not valid UTF-8: the output
+    /// pump shows it with U+FFFD in place of the bad byte (and does not stop),
+    /// so only a fixed marker can be matched exactly. The manifest bans `"`
+    /// in argv, so the probe's strings arrive through `-v`.
+    ///
+    /// A second non-Unicode control, `ARMING_NX\xff_KEEP`, is not a model
+    /// command and must reach the step: its own fixed marker proves this
+    /// host's `awk` keeps a non-Unicode name at all, so an absent
+    /// `ARMING_NU(other)` line means the scrub removed it, not that `awk`
+    /// never saw it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn arming_a_non_unicode_inherited_model_command_never_reaches_a_ci_step() {
+        use std::os::unix::ffi::OsStrExt;
+        const PROBE: &str = r#"
+version = 1
+[[steps]]
+name = "probe"
+command = [
+    "awk",
+    "-v", "p=ARMING_NU",
+    "-v", "keep=ARMING_NU_KEEP",
+    "-v", "s=seen=",
+    "-v", "o=seen=ARMING_NU(other)",
+    "-v", "px=ARMING_NX",
+    "-v", "x=seen=ARMING_NX(control)",
+    "-v", "d=done",
+    "BEGIN { for (k in ENVIRON) { if (index(k, p) == 1) { if (k == keep) { print s k } else { print o } }; if (index(k, px) == 1) { print x } }; print d }",
+]
+"#;
+        let _env = PROCESS_ENV_LOCK.lock().await;
+        let planted = PlantedEnv::plant([
+            (
+                std::ffi::OsStr::from_bytes(b"ARMING_NU\xff_MODEL_CMD"),
+                "arming-planted",
+            ),
+            (std::ffi::OsStr::new("ARMING_NU_KEEP"), "arming-planted"),
+            (
+                std::ffi::OsStr::from_bytes(b"ARMING_NX\xff_KEEP"),
+                "arming-planted",
+            ),
+        ]);
+        let (_tmp, root, head) = repo_with(PROBE);
+        let (c, rec) = run(&root, &head, None).await;
+        drop(planted);
+        let lines = rec.lines.lock().unwrap().clone();
+        assert_eq!(c, Conclusion::Success, "{lines:#?}");
+        let out = step_out(&lines, "probe");
+        assert!(
+            out.contains(&"done"),
+            "the probe did not finish: {lines:#?}"
+        );
+        assert!(
+            out.iter().any(|l| l.ends_with("seen=ARMING_NU_KEEP")),
+            "the positive control did not reach the step: {lines:#?}"
+        );
+        assert!(
+            out.contains(&"seen=ARMING_NX(control)"),
+            "the non-Unicode control did not reach the step, so this host's awk \
+             cannot show whether the scrub removed a non-Unicode name: {lines:#?}"
+        );
+        let other: Vec<&str> = out
+            .iter()
+            .copied()
+            .filter(|l| l.contains("seen=ARMING_NU") && !l.ends_with("seen=ARMING_NU_KEEP"))
+            .collect();
+        assert!(
+            other.is_empty(),
+            "an inherited non-Unicode *_MODEL_CMD reached the step: {other:?}"
         );
     }
 }

@@ -1,0 +1,434 @@
+{
+  "$defs": {
+    "Assignment": {
+      "additionalProperties": false,
+      "description": "The D12 assignment block: present on every event a randomised policy\ndecided, because assignment cannot be back-filled.",
+      "properties": {
+        "arm": {
+          "description": "The arm the unit was assigned to.",
+          "minLength": 1,
+          "pattern": "^(?!.*\\n)[^\\u0000-\\u001F\\u007F-\\u009F \\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]([^\\u0000-\\u001F\\u007F-\\u009F]*[^\\u0000-\\u001F\\u007F-\\u009F \\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF])?$",
+          "type": "string"
+        },
+        "assignment_seed_id": {
+          "description": "The id of the seed the assignment was drawn from.",
+          "minLength": 1,
+          "pattern": "^(?!.*\\n)[^\\u0000-\\u001F\\u007F-\\u009F \\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]([^\\u0000-\\u001F\\u007F-\\u009F]*[^\\u0000-\\u001F\\u007F-\\u009F \\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF])?$",
+          "type": "string"
+        },
+        "covariates": {
+          "additionalProperties": {
+            "$ref": "#/$defs/SafeJson"
+          },
+          "description": "The covariates recorded at assignment time. Every integer inside is\nwithin `±MAX_SAFE_INTEGER`.",
+          "type": "object"
+        },
+        "policy_version": {
+          "description": "The version of the policy that made the assignment.",
+          "minLength": 1,
+          "pattern": "^(?!.*\\n)[^\\u0000-\\u001F\\u007F-\\u009F \\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]([^\\u0000-\\u001F\\u007F-\\u009F]*[^\\u0000-\\u001F\\u007F-\\u009F \\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF])?$",
+          "type": "string"
+        },
+        "probability": {
+          "description": "The logged probability of this arm for this unit, in `(0, 1]`.",
+          "exclusiveMinimum": 0,
+          "format": "double",
+          "maximum": 1,
+          "type": "number"
+        },
+        "unit": {
+          "description": "The randomisation unit (a session, a PR, a switchback window, …).",
+          "minLength": 1,
+          "pattern": "^(?!.*\\n)[^\\u0000-\\u001F\\u007F-\\u009F \\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]([^\\u0000-\\u001F\\u007F-\\u009F]*[^\\u0000-\\u001F\\u007F-\\u009F \\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF])?$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "unit",
+        "arm",
+        "probability",
+        "covariates",
+        "policy_version",
+        "assignment_seed_id"
+      ],
+      "type": "object"
+    },
+    "EvidenceGrade": {
+      "description": "How strongly a fact is established. ORDERED: `declared < observed <\ncorroborated < gate_grade` — the variant order below is the `Ord` order,\nand D9's thresholds compare with it. Never reorder the variants.",
+      "oneOf": [
+        {
+          "const": "declared",
+          "description": "Merely claimed by the writer; nothing checked it.",
+          "type": "string"
+        },
+        {
+          "const": "observed",
+          "description": "Seen by one observer.",
+          "type": "string"
+        },
+        {
+          "const": "corroborated",
+          "description": "Agreed by an independent second source.",
+          "type": "string"
+        },
+        {
+          "const": "gate_grade",
+          "description": "Established to the standard a coord gate attests to.",
+          "type": "string"
+        }
+      ]
+    },
+    "ObjectRef": {
+      "additionalProperties": false,
+      "description": "An OCEL 2.0 event-to-object reference with its qualifier.",
+      "properties": {
+        "object_id": {
+          "minLength": 1,
+          "pattern": "^(?!.*\\n)[^\\u0000-\\u001F\\u007F-\\u009F \\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]([^\\u0000-\\u001F\\u007F-\\u009F]*[^\\u0000-\\u001F\\u007F-\\u009F \\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF])?$",
+          "type": "string"
+        },
+        "object_type": {
+          "minLength": 1,
+          "pattern": "^(?!.*\\n)[^\\u0000-\\u001F\\u007F-\\u009F \\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]([^\\u0000-\\u001F\\u007F-\\u009F]*[^\\u0000-\\u001F\\u007F-\\u009F \\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF])?$",
+          "type": "string"
+        },
+        "qualifier": {
+          "description": "The OCEL qualifier: the role this object plays in the event.",
+          "minLength": 1,
+          "pattern": "^(?!.*\\n)[^\\u0000-\\u001F\\u007F-\\u009F \\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]([^\\u0000-\\u001F\\u007F-\\u009F]*[^\\u0000-\\u001F\\u007F-\\u009F \\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF])?$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "object_type",
+        "object_id",
+        "qualifier"
+      ],
+      "type": "object"
+    },
+    "Payload": {
+      "description": "The event's payload: inline JSON, or a reference to a payload stored\nbeside the chain so it can be erased without breaking a sealed record\n(D8 \"Erasure\").",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "inline",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/SafeJson",
+              "description": "Any JSON; every integer inside is within `±MAX_SAFE_INTEGER`."
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "erasable",
+              "type": "string"
+            },
+            "salted_hash": {
+              "description": "`sha256-<64 hex>` of the salted payload.",
+              "pattern": "^(?!.*\\n)sha256-[0-9a-f]{64}$",
+              "type": "string"
+            },
+            "store": {
+              "description": "The side store holding the payload.",
+              "minLength": 1,
+              "pattern": "^(?!.*\\n)[^\\u0000-\\u001F\\u007F-\\u009F \\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]([^\\u0000-\\u001F\\u007F-\\u009F]*[^\\u0000-\\u001F\\u007F-\\u009F \\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "salted_hash",
+            "store"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Principal": {
+      "additionalProperties": false,
+      "description": "The graded principal of an event (D8): session, agent, device, tenant.",
+      "properties": {
+        "agent": {
+          "$ref": "#/$defs/PrincipalPart"
+        },
+        "device": {
+          "$ref": "#/$defs/PrincipalPart"
+        },
+        "session": {
+          "$ref": "#/$defs/PrincipalPart"
+        },
+        "tenant": {
+          "$ref": "#/$defs/PrincipalPart"
+        }
+      },
+      "required": [
+        "session",
+        "agent",
+        "device",
+        "tenant"
+      ],
+      "type": "object"
+    },
+    "PrincipalPart": {
+      "additionalProperties": false,
+      "description": "One graded identity of the principal. `value` is `null` when the identity\nis unknown — spelled, never omitted — and `attribution_grade` says how\nwell a non-null value is established.",
+      "properties": {
+        "attribution_grade": {
+          "$ref": "#/$defs/EvidenceGrade"
+        },
+        "value": {
+          "minLength": 1,
+          "pattern": "^(?!.*\\n)[^\\u0000-\\u001F\\u007F-\\u009F \\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]([^\\u0000-\\u001F\\u007F-\\u009F]*[^\\u0000-\\u001F\\u007F-\\u009F \\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF])?$",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "value",
+        "attribution_grade"
+      ],
+      "type": "object"
+    },
+    "SafeJson": {
+      "additionalProperties": {
+        "$ref": "#/$defs/SafeJson"
+      },
+      "description": "Any JSON value whose integers all lie within ±(2^53 - 1).",
+      "if": {
+        "type": "integer"
+      },
+      "items": {
+        "$ref": "#/$defs/SafeJson"
+      },
+      "then": {
+        "maximum": 9007199254740991,
+        "minimum": -9007199254740991
+      }
+    },
+    "SourceClass": {
+      "description": "Who observed a fact — the process log's `evidence_tier` vocabulary, kept\ntoken-for-token so the OCEL projection keeps its tier.",
+      "enum": [
+        "coord_observed",
+        "derived",
+        "agent_reported",
+        "operator"
+      ],
+      "type": "string"
+    },
+    "TimeBasis": {
+      "description": "What `occurred_at` measures — the process log's `time_basis` vocabulary.",
+      "oneOf": [
+        {
+          "const": "event",
+          "description": "The source's own event time.",
+          "type": "string"
+        },
+        {
+          "const": "insert",
+          "description": "The time the source row was inserted.",
+          "type": "string"
+        },
+        {
+          "const": "observed",
+          "description": "The time an observer first saw the state.",
+          "type": "string"
+        },
+        {
+          "const": "declared",
+          "description": "A time the writer declared and nothing checked.",
+          "type": "string"
+        }
+      ]
+    },
+    "WorldKind": {
+      "description": "What a world is.\n\n**The frozen ledger envelope depends on this enum:**\n[`crate::ledger::WorldRef`] embeds it, so its tokens are part of\n`ledger_envelope.v1.schema.json`. Adding, removing or renaming a variant\nchanges that frozen schema and fails `tests/ledger_envelope_golden.rs`\nuntil the envelope's version is bumped.",
+      "oneOf": [
+        {
+          "const": "prod",
+          "description": "Production — the real cloud.",
+          "type": "string"
+        },
+        {
+          "const": "clone",
+          "description": "A world hosted by a clone release.",
+          "type": "string"
+        },
+        {
+          "const": "fork",
+          "description": "A fork of another world (its `parent`).",
+          "type": "string"
+        }
+      ]
+    },
+    "WorldRef": {
+      "additionalProperties": false,
+      "description": "The world an event happened in — production is a world. References a\n[`crate::cloud_twin::World`] by id and kind.",
+      "properties": {
+        "id": {
+          "minLength": 1,
+          "pattern": "^(?!.*\\n)[^\\u0000-\\u001F\\u007F-\\u009F \\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]([^\\u0000-\\u001F\\u007F-\\u009F]*[^\\u0000-\\u001F\\u007F-\\u009F \\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF])?$",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/WorldKind"
+        }
+      },
+      "required": [
+        "id",
+        "kind"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One ledger event, version [`ENVELOPE_SCHEMA_VERSION`]. Every field is\nrequired on the wire; nullable fields are spelled `null`.",
+  "properties": {
+    "activity": {
+      "description": "`<namespace>.<verb>`, both `[a-z][a-z0-9_]*`.",
+      "pattern": "^(?!.*\\n)[a-z][a-z0-9_]*\\.[a-z][a-z0-9_]*$",
+      "type": "string"
+    },
+    "assignment": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Assignment"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "causation_id": {
+      "minLength": 1,
+      "pattern": "^(?!.*\\n)[^\\u0000-\\u001F\\u007F-\\u009F \\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]([^\\u0000-\\u001F\\u007F-\\u009F]*[^\\u0000-\\u001F\\u007F-\\u009F \\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF])?$",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "correlation_id": {
+      "minLength": 1,
+      "pattern": "^(?!.*\\n)[^\\u0000-\\u001F\\u007F-\\u009F \\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]([^\\u0000-\\u001F\\u007F-\\u009F]*[^\\u0000-\\u001F\\u007F-\\u009F \\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF])?$",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "evidence_grade": {
+      "$ref": "#/$defs/EvidenceGrade"
+    },
+    "id": {
+      "description": "A lower-case hyphenated UUIDv7.",
+      "format": "uuid",
+      "pattern": "^(?!.*\\n)[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "type": "string"
+    },
+    "objects": {
+      "items": {
+        "$ref": "#/$defs/ObjectRef"
+      },
+      "type": "array"
+    },
+    "occurred_at": {
+      "description": "RFC 3339; what it measures is `time_basis`.",
+      "format": "date-time",
+      "pattern": "^(?!.*\\n)[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$",
+      "type": "string"
+    },
+    "payload": {
+      "$ref": "#/$defs/Payload"
+    },
+    "policy_version": {
+      "minLength": 1,
+      "pattern": "^(?!.*\\n)[^\\u0000-\\u001F\\u007F-\\u009F \\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]([^\\u0000-\\u001F\\u007F-\\u009F]*[^\\u0000-\\u001F\\u007F-\\u009F \\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF])?$",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "prev_hash": {
+      "description": "The [`chain_hash`] of the previous event of this chain; `null` only\nfor a chain's first event.",
+      "pattern": "^(?!.*\\n)sha256-[0-9a-f]{64}$",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "principal": {
+      "$ref": "#/$defs/Principal"
+    },
+    "recorded_at": {
+      "description": "RFC 3339; when the ledger recorded the event.",
+      "format": "date-time",
+      "pattern": "^(?!.*\\n)[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1,
+      "description": "Always [`ENVELOPE_SCHEMA_VERSION`] for this crate's writers.",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "source": {
+      "description": "The writer that produced the event.",
+      "minLength": 1,
+      "pattern": "^(?!.*\\n)[^\\u0000-\\u001F\\u007F-\\u009F \\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]([^\\u0000-\\u001F\\u007F-\\u009F]*[^\\u0000-\\u001F\\u007F-\\u009F \\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF])?$",
+      "type": "string"
+    },
+    "source_class": {
+      "$ref": "#/$defs/SourceClass"
+    },
+    "source_seq": {
+      "description": "The writer's own monotone sequence number (idempotent replay key with\n`source`). At most [`MAX_SAFE_INTEGER`].",
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "time_basis": {
+      "$ref": "#/$defs/TimeBasis"
+    },
+    "world": {
+      "$ref": "#/$defs/WorldRef"
+    }
+  },
+  "required": [
+    "id",
+    "source",
+    "source_seq",
+    "occurred_at",
+    "recorded_at",
+    "time_basis",
+    "activity",
+    "objects",
+    "principal",
+    "evidence_grade",
+    "source_class",
+    "world",
+    "correlation_id",
+    "causation_id",
+    "assignment",
+    "policy_version",
+    "schema_version",
+    "prev_hash",
+    "payload"
+  ],
+  "title": "LedgerEnvelope",
+  "type": "object"
+}

@@ -7534,12 +7534,9 @@ fn state_machine_import_name_optional() {
 // ============================================================================
 
 use qontinui_types::verification::{
-    Confidence, CriterionOverride, CriterionType, DomainAssignment, DomainVerificationResult,
-    ExtendIterationsRequest, Finding as VerificationFinding, IterationVerificationResults,
-    OverrideCollection, StageTransition, SuccessCriterion, TaskCompletionResult,
-    VerificationAgentContext, VerificationMethod as VerifMethod, VerificationPlan as VerifPlan,
-    VerificationResult as VerifResult, WorkerCoordinationMessage, WorkerDomain, WorkerInstance,
-    WorkerSignal, WorkerStatus,
+    Confidence, CriterionOverride, CriterionType, DomainAssignment, Finding as VerificationFinding,
+    OverrideCollection, StageTransition, SuccessCriterion, VerificationMethod as VerifMethod,
+    VerificationPlan as VerifPlan, WorkerDomain, WorkerInstance, WorkerSignal, WorkerStatus,
 };
 
 #[test]
@@ -7738,58 +7735,6 @@ fn worker_instance_minimal_roundtrips() {
 }
 
 #[test]
-fn worker_coordination_message_files_modified_roundtrips() {
-    // Externally tagged as { "type": ..., "data": { ... } }.
-    let m = WorkerCoordinationMessage::FilesModified {
-        worker_id: "w1".to_string(),
-        files: vec!["src/a.rs".to_string()],
-    };
-    let json = serde_json::to_string(&m).unwrap();
-    let v: Value = serde_json::from_str(&json).unwrap();
-    assert_eq!(v["type"], "files_modified");
-    assert_eq!(v["data"]["worker_id"], "w1");
-    assert_eq!(v["data"]["files"][0], "src/a.rs");
-    let back: WorkerCoordinationMessage = serde_json::from_str(&json).unwrap();
-    assert_eq!(json, serde_json::to_string(&back).unwrap());
-}
-
-#[test]
-fn worker_coordination_message_all_variants_roundtrip() {
-    let finding = VerificationFinding {
-        id: "f1".to_string(),
-        finding_type: "bug".to_string(),
-        description: "crash".to_string(),
-        evidence: None,
-        confidence: Confidence::High,
-        related_files: vec![],
-    };
-    let variants = vec![
-        WorkerCoordinationMessage::SharedFinding {
-            worker_id: "w1".to_string(),
-            finding,
-        },
-        WorkerCoordinationMessage::Blocked {
-            worker_id: "w1".to_string(),
-            waiting_for: "w2".to_string(),
-            reason: "schema update".to_string(),
-        },
-        WorkerCoordinationMessage::ReadyForVerification {
-            worker_id: "w1".to_string(),
-            domain: Some("frontend".to_string()),
-        },
-        WorkerCoordinationMessage::SyncPoint {
-            worker_ids: vec!["w1".to_string(), "w2".to_string()],
-            reason: "merge".to_string(),
-        },
-    ];
-    for v in variants {
-        let json = serde_json::to_string(&v).unwrap();
-        let back: WorkerCoordinationMessage = serde_json::from_str(&json).unwrap();
-        assert_eq!(json, serde_json::to_string(&back).unwrap());
-    }
-}
-
-#[test]
 fn worker_signal_roundtrips_all_variants() {
     // Tagged with `signal` (not `type`) to match pre-extraction wire.
     let wc = WorkerSignal::WorkComplete {
@@ -7864,46 +7809,6 @@ fn confidence_roundtrips_lowercase() {
 }
 
 #[test]
-fn verification_result_roundtrips() {
-    let r = VerifResult {
-        criterion_id: "c1".to_string(),
-        passed: false,
-        criterion_type: CriterionType::Deterministic,
-        confidence: Some(Confidence::High),
-        observations: vec!["Type error in main.rs:42".to_string()],
-        issues: vec!["E0308 mismatched types".to_string()],
-        suggestions: vec!["Convert u32 to i32".to_string()],
-        raw_output: Some("error[E0308]".to_string()),
-    };
-    let json = serde_json::to_string(&r).unwrap();
-    let back: VerifResult = serde_json::from_str(&json).unwrap();
-    assert_eq!(json, serde_json::to_string(&back).unwrap());
-}
-
-#[test]
-fn iteration_verification_results_roundtrips() {
-    let r = IterationVerificationResults {
-        iteration: 3,
-        deterministic_results: vec![],
-        ai_results: vec![],
-        deterministic_passed: true,
-        ai_passed: true,
-        all_passed: true,
-        failure_summary: None,
-        applied_overrides: vec![],
-        overridden_criteria: vec![],
-    };
-    let json = serde_json::to_string(&r).unwrap();
-    let v: Value = serde_json::from_str(&json).unwrap();
-    // Empty collection fields should be skipped on the wire.
-    assert!(v.get("applied_overrides").is_none());
-    assert!(v.get("overridden_criteria").is_none());
-    assert!(v.get("failure_summary").is_none());
-    let back: IterationVerificationResults = serde_json::from_str(&json).unwrap();
-    assert_eq!(json, serde_json::to_string(&back).unwrap());
-}
-
-#[test]
 fn criterion_override_roundtrips() {
     let o = CriterionOverride {
         criterion_id: "c1".to_string(),
@@ -7930,60 +7835,6 @@ fn override_collection_default_roundtrips() {
 }
 
 #[test]
-fn task_completion_result_success_roundtrips() {
-    // Internally tagged by `status`.
-    let r = TaskCompletionResult::Success {
-        iterations: 5,
-        findings: vec![],
-        verification_results: IterationVerificationResults {
-            iteration: 5,
-            deterministic_results: vec![],
-            ai_results: vec![],
-            deterministic_passed: true,
-            ai_passed: true,
-            all_passed: true,
-            failure_summary: None,
-            applied_overrides: vec![],
-            overridden_criteria: vec![],
-        },
-    };
-    let json = serde_json::to_string(&r).unwrap();
-    let v: Value = serde_json::from_str(&json).unwrap();
-    assert_eq!(v["status"], "success");
-    assert_eq!(v["iterations"], 5);
-    let back: TaskCompletionResult = serde_json::from_str(&json).unwrap();
-    assert_eq!(json, serde_json::to_string(&back).unwrap());
-}
-
-#[test]
-fn task_completion_result_all_variants_roundtrip() {
-    let variants = vec![
-        TaskCompletionResult::Failed {
-            reason: "max iterations".to_string(),
-            iterations: 10,
-            last_results: None,
-            findings: vec![],
-        },
-        TaskCompletionResult::Stopped {
-            at_iteration: 3,
-            findings: vec![],
-            can_resume: true,
-        },
-        TaskCompletionResult::Paused {
-            at_iteration: 10,
-            max_iterations: 10,
-            last_results: None,
-            findings: vec![],
-        },
-    ];
-    for v in variants {
-        let json = serde_json::to_string(&v).unwrap();
-        let back: TaskCompletionResult = serde_json::from_str(&json).unwrap();
-        assert_eq!(json, serde_json::to_string(&back).unwrap());
-    }
-}
-
-#[test]
 fn stage_transition_roundtrips() {
     let s = StageTransition {
         from: "planning".to_string(),
@@ -7993,56 +7844,6 @@ fn stage_transition_roundtrips() {
     };
     let json = serde_json::to_string(&s).unwrap();
     let back: StageTransition = serde_json::from_str(&json).unwrap();
-    assert_eq!(json, serde_json::to_string(&back).unwrap());
-}
-
-#[test]
-fn verification_agent_context_roundtrips() {
-    let c = VerificationAgentContext {
-        screenshot_base64: "iVBORw0KGgo=".to_string(),
-        evaluation_prompt: "Does the dashboard show?".to_string(),
-        goal_context: "Add login flow".to_string(),
-    };
-    let json = serde_json::to_string(&c).unwrap();
-    let back: VerificationAgentContext = serde_json::from_str(&json).unwrap();
-    assert_eq!(json, serde_json::to_string(&back).unwrap());
-}
-
-#[test]
-fn extend_iterations_request_roundtrips() {
-    let r = ExtendIterationsRequest {
-        additional_iterations: 5,
-        guidance: Some("focus on tests".to_string()),
-    };
-    let json = serde_json::to_string(&r).unwrap();
-    let back: ExtendIterationsRequest = serde_json::from_str(&json).unwrap();
-    assert_eq!(json, serde_json::to_string(&back).unwrap());
-
-    let r2 = ExtendIterationsRequest {
-        additional_iterations: 2,
-        guidance: None,
-    };
-    let json2 = serde_json::to_string(&r2).unwrap();
-    let v2: Value = serde_json::from_str(&json2).unwrap();
-    assert!(
-        v2.get("guidance").is_none(),
-        "None guidance must be skipped"
-    );
-}
-
-#[test]
-fn domain_verification_result_roundtrips() {
-    let d = DomainVerificationResult {
-        domain_id: "frontend".to_string(),
-        worker_ids: vec!["w1".to_string()],
-        results: vec![],
-        all_passed: true,
-        failure_summary: None,
-    };
-    let json = serde_json::to_string(&d).unwrap();
-    let v: Value = serde_json::from_str(&json).unwrap();
-    assert!(v.get("failure_summary").is_none());
-    let back: DomainVerificationResult = serde_json::from_str(&json).unwrap();
     assert_eq!(json, serde_json::to_string(&back).unwrap());
 }
 
@@ -9755,9 +9556,9 @@ fn full_runner_step_snake_aliases_match_camel_keys() {
     let pairs = [
         (
             json!({"type": "execute_playbook", "id": "p", "name": "n",
-                   "playbook_path": "playbooks/login.md", "timeout_seconds": 300}),
+                   "content": "### Step 1: Open the login page", "timeout_seconds": 300}),
             json!({"type": "execute_playbook", "id": "p", "name": "n",
-                   "playbookPath": "playbooks/login.md", "timeoutSeconds": 300}),
+                   "content": "### Step 1: Open the login page", "timeoutSeconds": 300}),
         ),
         (
             json!({"type": "dag_approval", "id": "a", "name": "n",

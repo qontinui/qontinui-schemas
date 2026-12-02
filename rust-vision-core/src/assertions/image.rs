@@ -59,7 +59,7 @@ pub(super) fn evaluate(a: Assertion, ctx: &EvalContext<'_>) -> AssertionResult {
 
 /// The detail every undeclared threshold answers with (plan Phase 8's rule,
 /// shared here).
-fn undeclared(a: Assertion, name: &str) -> AssertionResult {
+pub(super) fn undeclared(a: Assertion, name: &str) -> AssertionResult {
     AssertionResult::unknown(
         a,
         UnknownCode::InputMissing,
@@ -71,7 +71,7 @@ fn undeclared(a: Assertion, name: &str) -> AssertionResult {
 }
 
 /// A required threshold, finite.
-fn threshold(a: &Assertion, v: Option<f64>, name: &str) -> Result<f64, AssertionResult> {
+pub(super) fn threshold(a: &Assertion, v: Option<f64>, name: &str) -> Result<f64, AssertionResult> {
     match v {
         Some(t) if t.is_finite() => Ok(t),
         Some(t) => Err(AssertionResult::unknown(
@@ -97,7 +97,7 @@ fn require_frame<'a>(
 }
 
 /// The named element, with its media.
-fn media_element<'a>(
+pub(super) fn media_element<'a>(
     a: &Assertion,
     snap: &'a ElementSnapshot,
     id: &str,
@@ -225,8 +225,9 @@ type ImageCrop<'a> = (&'a Element, &'a ElementMedia, Crop);
 struct PageCrops<'a> {
     /// Every examined image and its crop.
     crops: Vec<ImageCrop<'a>>,
-    /// Images left out as unrendered ([`img::unrendered`]: a zero-area box,
-    /// or reported `hidden` / `no-layout` — nothing of them is on the frame).
+    /// Images left out as unrendered ([`img::unrendered`]: a box on no whole
+    /// pixel, or reported `hidden` / `no-layout` — nothing of them is on the
+    /// frame).
     unrendered: usize,
     /// CSS-background rows, left out with a disclosed note: their painted
     /// region is set by background-size, -position and -repeat, which no
@@ -322,7 +323,8 @@ fn nothing_examined(a: Assertion, page: &PageCrops<'_>) -> AssertionResult {
 fn unrendered_note(n: usize) -> String {
     if n > 0 {
         format!(
-            " ({n} unrendered image(s) left out: a zero-area box, or reported hidden / no-layout)"
+            " ({n} unrendered image(s) left out: a box on no whole pixel, or reported hidden / \
+             no-layout)"
         )
     } else {
         String::new()
@@ -666,14 +668,14 @@ fn salience_order(a: Assertion, cta_id: &str, ctx: &EvalContext<'_>) -> Assertio
             format!("'{cta_id}' has no pixels"),
         );
     };
-    let cta_box = cta.bbox.expect("located, so it has a bbox");
+    let cta_box = cta.region().expect("located, so it has a bbox");
     let mut rival: Option<(String, f64)> = None;
     let mut compared = 0usize;
     for el in &snap.elements {
         if el.id == cta.id || !(el.interactable || el.media.is_some()) {
             continue;
         }
-        let Some(b) = el.bbox else { continue };
+        let Some(b) = el.region() else { continue };
         if region_contains(b, cta_box)
             || region_contains(cta_box, b)
             || img::unrendered(snap, el).is_some()
@@ -812,7 +814,7 @@ fn blockiness_within(
 /// one scale factor); a snapshot. Then, per image with text over it, the two
 /// frames must be registered over it ([`tc::registered`]); its text is
 /// unmeasured otherwise. Text over an unrendered image is skipped and
-/// disclosed; text reported not visible ITSELF (occluded, off-screen) is
+/// disclosed; text reported not visible ITSELF (occluded, off-screen, clipped) is
 /// unmeasured, so it never lets a pass through, and so is a rendered image
 /// with no box (what lies over it is unknown) and painted text with no box
 /// (whether it lies over an image is unknown); text over an OCCLUDED image
@@ -886,12 +888,12 @@ fn text_over_image(
         }
     }
     // Text over the image that may paint but cannot be attributed to the
-    // frame (occluded, off-screen, an unknown reason): unmeasured, so it
+    // frame (occluded, off-screen, clipped, an unknown reason): unmeasured, so it
     // blocks a pass as any other unmeasured text does. Text that paints
     // nothing never reaches this count (`paints_text` drops it first).
     if page.skipped_texts > 0 {
         unmeasured.push(format!(
-            "{} text element(s) over an image are reported not visible (occluded, off-screen, or \
+            "{} text element(s) over an image are reported not visible (occluded, off-screen, clipped, or \
              for a reason this crate does not read), so whether the frame shows their glyphs is \
              unknown",
             page.skipped_texts

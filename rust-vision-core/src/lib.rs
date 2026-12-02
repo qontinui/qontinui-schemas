@@ -16,6 +16,7 @@
 pub mod analyzers;
 pub mod assertions;
 pub mod cache;
+pub mod component_capture;
 pub mod contract;
 pub mod coverage;
 pub mod edge_timing;
@@ -24,6 +25,7 @@ pub mod element_snapshot;
 pub mod encode;
 pub mod error;
 pub mod frame;
+pub mod image_hash;
 pub mod observation;
 pub mod page_health;
 pub mod pipeline;
@@ -34,9 +36,15 @@ pub mod timeline;
 pub use analyzers::{AnalyzeInput, Analyzer, AnalyzerResult, AnalyzerVerdict, Finding, Severity};
 pub use assertions::{
     evaluate as evaluate_assertion, Assertion, AssertionOutcome, AssertionResult, BaselineEntry,
-    EvalContext, OcrBlockRef, TextMatchKind, TextTarget, TypographyDimension, WcagLevel,
+    ComponentDiffReport, ComponentFinding, ComponentFindingKind, EvalContext, OcrBlockRef,
+    TextMatchKind, TextTarget, TypographyDimension, ViewportComparison, WcagLevel,
 };
 pub use cache::{sha256_of, CacheHit, CacheStats, VisionCache};
+pub use component_capture::{
+    CapturePortal, CaptureRect, CaptureRoot, CaptureTarget, CaptureTargetKind, CaptureViewport,
+    ClipAncestor, ComponentBaseline, ComponentCapture, ComponentCaptureNode, OverflowAxis,
+    COMPONENT_CAPTURE_SCHEMA_VERSION,
+};
 pub use contract::{AlphaPolicy, ColorSpace, EncodedFormat, MetadataPolicy, OutputContract};
 pub use coverage::SnapshotCoverage;
 pub use edge_timing::{
@@ -47,11 +55,12 @@ pub use element_media::{
     MediaLoadState, MediaLoading, MediaSize, ObjectFit,
 };
 pub use element_snapshot::{
-    display_snapshot_id, intersection, region_contains, regions_overlap, Element, ElementSnapshot,
-    Rgb, VisibilityReason,
+    display_snapshot_id, intersection, region_contains, regions_overlap, Element, ElementRect,
+    ElementSnapshot, Rgb, VisibilityReason,
 };
 pub use error::VisionError;
 pub use frame::{CaptureBackend, Frame, FrameSource, FrameSourceKind, Region};
+pub use image_hash::{hash_bytes, hash_file, ImageHashError, ImageHashes};
 pub use observation::{
     CacheProvenance, Observation, ObservationCoverage, ObservationError, ObservationState,
     ObservationStatus, Producer, Provenance, UnknownCode, UnknownInfo, UnmeasuredDimension,

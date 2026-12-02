@@ -1,5 +1,37 @@
 # Changelog
 
+## [6.2.0](https://github.com/qontinui/qontinui-schemas/compare/rust-v6.1.0...rust-v6.2.0) (2026-11-10)
+
+
+### Features
+
+* **spawn-contract:** declare the runner's by-name spawn keys as unseeded runner_keys ([9377410](https://github.com/qontinui/qontinui-schemas/commit/93774102e7bf9208af0a5a2fb4ceb5a00a74906b))
+
+
+### Bug Fixes
+
+* **spawn-contract:** name the half of coord's grammar runner_keys checks; drop an unreachable branch ([39287a8](https://github.com/qontinui/qontinui-schemas/commit/39287a8d51831411a98d2cb6776faebfac619393))
+
+## [6.1.0](https://github.com/qontinui/qontinui-schemas/compare/rust-v6.0.0...rust-v6.1.0) (2026-11-09)
+
+
+### Features
+
+* **refusal:** add request_access next-action kind ([cfea2b8](https://github.com/qontinui/qontinui-schemas/commit/cfea2b88430591186b50b2b6e2e4e381ef649824))
+* **schemas:** RunnerCrash carries the crashed process's pid ([dfe1964](https://github.com/qontinui/qontinui-schemas/commit/dfe19640728b484b298ecfa1ab11e26b04c2ef8d))
+* **terminal:** TerminalLayout wire type for the runner's GET /terminal-layout ([f6c2016](https://github.com/qontinui/qontinui-schemas/commit/f6c20161c931c4be61f2bac09af308e7e6144db0))
+
+## [6.0.0](https://github.com/qontinui/qontinui-schemas/compare/rust-v5.0.1...rust-v6.0.0) (2026-11-08)
+
+
+### ⚠ BREAKING CHANGES
+
+* delete ExecutePlaybookStep.playbook_path, which no executor reads
+
+### Features
+
+* delete ExecutePlaybookStep.playbook_path, which no executor reads ([c945e03](https://github.com/qontinui/qontinui-schemas/commit/c945e036fceeeaf56ec169ed25fa1cb776802a6f))
+
 ## [5.0.1](https://github.com/qontinui/qontinui-schemas/compare/rust-v5.0.0...rust-v5.0.1) (2026-11-03)
 
 

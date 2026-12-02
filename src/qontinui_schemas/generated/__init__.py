@@ -67,11 +67,13 @@ from .per_type.cache_provenance import CacheProvenance
 from .per_type.candidate_miss import CandidateMiss
 from .per_type.canonical_step import CanonicalStep
 from .per_type.canvas_panel import CanvasPanel
+from .per_type.capability_state import CapabilityState
 from .per_type.catch_up_policy import CatchUpPolicy
 from .per_type.category import Category
 from .per_type.change_timeline import ChangeTimeline
 from .per_type.check_issue_detail import CheckIssueDetail
 from .per_type.check_type import CheckType
+from .per_type.cli_profile import CliProfile
 from .per_type.code_execution_step import CodeExecutionStep
 from .per_type.command_mode import CommandMode
 from .per_type.command_step import CommandStep
@@ -133,7 +135,6 @@ from .per_type.discovery_transition_trigger import DiscoveryTransitionTrigger
 from .per_type.display_node import DisplayNode
 from .per_type.domain_assignment import DomainAssignment
 from .per_type.domain_knowledge import DomainKnowledge
-from .per_type.domain_verification_result import DomainVerificationResult
 from .per_type.ears_pattern import EarsPattern
 from .per_type.edge_timing import EdgeTiming
 from .per_type.effect_check_step import EffectCheckStep
@@ -179,7 +180,6 @@ from .per_type.execution_trend_response import ExecutionTrendResponse
 from .per_type.exit_check_result import ExitCheckResult
 from .per_type.exit_strategy import ExitStrategy
 from .per_type.export_result import ExportResult
-from .per_type.extend_iterations_request import ExtendIterationsRequest
 from .per_type.external_ref import ExternalRef
 from .per_type.field_diff import FieldDiff
 from .per_type.file_change import FileChange
@@ -251,7 +251,6 @@ from .per_type.issue_source import IssueSource
 from .per_type.issue_status import IssueStatus
 from .per_type.issue_type import IssueType
 from .per_type.iteration_result import IterationResult
-from .per_type.iteration_verification_results import IterationVerificationResults
 from .per_type.job_item import JobItem
 from .per_type.job_list_response import JobListResponse
 from .per_type.job_status import JobStatus
@@ -453,6 +452,7 @@ from .per_type.search_strategy import SearchStrategy
 from .per_type.section_verdict import SectionVerdict
 from .per_type.semantic_search_request import SemanticSearchRequest
 from .per_type.semantic_search_response import SemanticSearchResponse
+from .per_type.session_failure import SessionFailure
 from .per_type.session_lite import SessionLite
 from .per_type.session_source import SessionSource
 from .per_type.source_citation import SourceCitation
@@ -509,7 +509,6 @@ from .per_type.structured_signal import StructuredSignal
 from .per_type.success_criterion import SuccessCriterion
 from .per_type.summarization_config import SummarizationConfig
 from .per_type.target_config import TargetConfig
-from .per_type.task_completion_result import TaskCompletionResult
 from .per_type.task_execution_record import TaskExecutionRecord
 from .per_type.task_run import TaskRun
 from .per_type.task_run_backend import TaskRunBackend
@@ -534,6 +533,10 @@ from .per_type.task_type import TaskType
 from .per_type.template_ref import TemplateRef
 from .per_type.terminal_exit_event import TerminalExitEvent
 from .per_type.terminal_info import TerminalInfo
+from .per_type.terminal_layout import TerminalLayout
+from .per_type.terminal_layout_page import TerminalLayoutPage
+from .per_type.terminal_layout_runner import TerminalLayoutRunner
+from .per_type.terminal_layout_session import TerminalLayoutSession
 from .per_type.terminal_output_event import TerminalOutputEvent
 from .per_type.test_type import TestType
 from .per_type.text_match_type import TextMatchType
@@ -593,12 +596,10 @@ from .per_type.validate_config_request import ValidateConfigRequest
 from .per_type.validate_config_response import ValidateConfigResponse
 from .per_type.validation_rule import ValidationRule
 from .per_type.vector_search_result import VectorSearchResult
-from .per_type.verification_agent_context import VerificationAgentContext
 from .per_type.verification_category_kind import VerificationCategoryKind
 from .per_type.verification_method import VerificationMethod
 from .per_type.verification_phase_result import VerificationPhaseResult
 from .per_type.verification_plan import VerificationPlan
-from .per_type.verification_result import VerificationResult
 from .per_type.verification_result_response import VerificationResultResponse
 from .per_type.verification_results_list_response import VerificationResultsListResponse
 from .per_type.verification_step_details import VerificationStepDetails
@@ -610,7 +611,6 @@ from .per_type.virtual_desktop import VirtualDesktop
 from .per_type.visual_assertion_type import VisualAssertionType
 from .per_type.visual_comparison_result import VisualComparisonResult
 from .per_type.wait_options import WaitOptions
-from .per_type.worker_coordination_message import WorkerCoordinationMessage
 from .per_type.worker_domain import WorkerDomain
 from .per_type.worker_instance import WorkerInstance
 from .per_type.worker_output import WorkerOutput
@@ -696,11 +696,13 @@ __all__ = [
     "CandidateMiss",
     "CanonicalStep",
     "CanvasPanel",
+    "CapabilityState",
     "CatchUpPolicy",
     "Category",
     "ChangeTimeline",
     "CheckIssueDetail",
     "CheckType",
+    "CliProfile",
     "CodeExecutionStep",
     "CommandMode",
     "CommandStep",
@@ -762,7 +764,6 @@ __all__ = [
     "DisplayNode",
     "DomainAssignment",
     "DomainKnowledge",
-    "DomainVerificationResult",
     "EarsPattern",
     "EdgeTiming",
     "EffectCheckStep",
@@ -808,7 +809,6 @@ __all__ = [
     "ExitCheckResult",
     "ExitStrategy",
     "ExportResult",
-    "ExtendIterationsRequest",
     "ExternalRef",
     "FieldDiff",
     "FileChange",
@@ -880,7 +880,6 @@ __all__ = [
     "IssueStatus",
     "IssueType",
     "IterationResult",
-    "IterationVerificationResults",
     "JobItem",
     "JobListResponse",
     "JobStatus",
@@ -1082,6 +1081,7 @@ __all__ = [
     "SectionVerdict",
     "SemanticSearchRequest",
     "SemanticSearchResponse",
+    "SessionFailure",
     "SessionLite",
     "SessionSource",
     "SourceCitation",
@@ -1138,7 +1138,6 @@ __all__ = [
     "SuccessCriterion",
     "SummarizationConfig",
     "TargetConfig",
-    "TaskCompletionResult",
     "TaskExecutionRecord",
     "TaskRun",
     "TaskRunBackend",
@@ -1163,6 +1162,10 @@ __all__ = [
     "TemplateRef",
     "TerminalExitEvent",
     "TerminalInfo",
+    "TerminalLayout",
+    "TerminalLayoutPage",
+    "TerminalLayoutRunner",
+    "TerminalLayoutSession",
     "TerminalOutputEvent",
     "TestType",
     "TextMatchType",
@@ -1222,12 +1225,10 @@ __all__ = [
     "ValidateConfigResponse",
     "ValidationRule",
     "VectorSearchResult",
-    "VerificationAgentContext",
     "VerificationCategoryKind",
     "VerificationMethod",
     "VerificationPhaseResult",
     "VerificationPlan",
-    "VerificationResult",
     "VerificationResultResponse",
     "VerificationResultsListResponse",
     "VerificationStepDetails",
@@ -1239,7 +1240,6 @@ __all__ = [
     "VisualAssertionType",
     "VisualComparisonResult",
     "WaitOptions",
-    "WorkerCoordinationMessage",
     "WorkerDomain",
     "WorkerInstance",
     "WorkerOutput",

@@ -49,10 +49,11 @@
 //! See [`evaluate`] for the entrypoint and individual variant docs for
 //! what each one checks.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::component_capture::{ComponentBaseline, ComponentCapture};
 use crate::element_snapshot::{
     display_snapshot_id, intersection, region_contains, regions_overlap, ElementSnapshot, Rgb,
 };
@@ -62,7 +63,14 @@ use crate::timeline::{ChangeTimeline, ExpectedStateOutcome, TimelineEvent, Timel
 
 pub use crate::analyzers::image::NaturalRegion;
 
+mod component;
 mod image;
+mod image_facts;
+
+pub use component::{
+    ComponentDiffReport, ComponentFinding, ComponentFindingKind, ViewportComparison,
+    DEFAULT_SIZE_TOLERANCE_PCT, DEFAULT_STYLE_PROPS,
+};
 
 /// One assertion. Wire format: `{"type": "no_overlap", "elements": [...]}`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -106,12 +114,32 @@ pub enum Assertion {
     ///
     /// Horizontal: `scroll_width_px > bbox.w` means the laid-out text is
     /// wider than the box showing it, i.e. it is ellipsised or clipped.
-    /// Vertical: `bbox.h` shorter than ~1.5x the font size.
+    /// Vertical: `scroll_height_px > bbox.h` means it is taller than the box.
+    /// Without `scroll_height_px` the vertical arm falls back to an ESTIMATE
+    /// that the box holds at least one line: `bbox.h` shorter than the
+    /// element's measured `line_height_px` fails, and without that, `bbox.h`
+    /// shorter than ~1.5x `font_size_px` fails. Both are estimates — neither
+    /// measures the content, so neither sees a label that wrapped onto a
+    /// second line — but the measured line height is the better one: a
+    /// `leading-none` label exactly as tall as its font passes it, where the
+    /// 1.5x guess would call it clipped.
     ///
-    /// The horizontal arm needs the producer to populate `scroll_width_px`;
-    /// without it that arm reports UNKNOWN rather than passing, because a
-    /// silent pass on the un-measured axis is what let truncated labels
-    /// through before.
+    /// A failure on either arm fails the assertion, even when the other arm
+    /// measured nothing. Otherwise an arm that measured nothing — no
+    /// `scroll_width_px`, or no `scroll_height_px`, no finite positive
+    /// `line_height_px` and no `font_size_px` —
+    /// makes it `unknown{input_missing}` rather than a pass, because a silent
+    /// pass on an un-measured axis is what let truncated labels through
+    /// before. An element that carries no text is `unknown{input_missing}`
+    /// too: there is nothing to fit, so nothing was checked.
+    ///
+    /// Both measured comparisons are strict, with no slack, against the
+    /// comparison box: the element's unrounded `bbox` with its width and
+    /// height rounded UP ([`crate::element_snapshot::ElementRect::ceil_size`]).
+    /// Content exactly as large as that box fits, and one pixel larger does
+    /// not, so a 119.4 px label holds 120 px of content. Only this kind rounds
+    /// up; the geometry kinds snap the box's edges to the nearest pixel
+    /// ([`crate::element_snapshot::ElementRect::grid_region`]).
     TextFitsContainer { element: String },
     /// All named elements share a y-baseline within the tolerance.
     AlignedHorizontally {
@@ -152,8 +180,35 @@ pub enum Assertion {
         #[serde(default)]
         tolerance_px: Option<u32>,
     },
-    /// No descendant element extends past its parent's clip rect.
-    /// `region` scopes the check to a subtree.
+    /// No element extends past its nearest CLIPPING ancestor's box.
+    /// `region` scopes the check to the children whose box intersects it.
+    ///
+    /// The ancestor compared against is found by walking the child's
+    /// `parent_id` chain: an ancestor the producer measured as NOT clipping
+    /// (`clips_children: Some(false)`, i.e. `overflow: visible`) is skipped,
+    /// because content may legitimately overhang it; the first ancestor that
+    /// is not skipped — `Some(true)`, or `None` (unmeasured, so it may clip) —
+    /// is the one compared, provided it is registered and has a bbox. If that
+    /// first non-skipped ancestor is unregistered or bbox-less, or the chain
+    /// ends or cycles before reaching one, nothing is compared for that
+    /// child, and a chain that comes back to the child itself (a `parent_id`
+    /// cycle) compares nothing rather than the child with itself. When a
+    /// snapshot's producer measures no `clips_children`, every child is
+    /// compared with its direct parent, as before this field existed, with
+    /// two exceptions. Ids are now resolved first-wins, as
+    /// [`ElementSnapshot::get`] resolves them, so a snapshot repeating an id
+    /// resolves it to the first such element even when that one has no bbox
+    /// (earlier, the last positioned one won, so such a snapshot can go from
+    /// failed to unknown). And a child naming itself as its parent is no
+    /// longer compared with itself (earlier a vacuous pass, now unknown).
+    ///
+    /// A pass needs at least one child that was actually compared: in scope,
+    /// with a bbox, and with a `parent_id` chain reaching such an ancestor
+    /// with a bbox. A check that compared none is `unknown{input_missing}`,
+    /// never a vacuous pass: a snapshot in which no element carries a
+    /// `parent_id`, every chain ends unresolved, unpositioned or with no
+    /// clipping ancestor, every parented child unpositioned, or a `region`
+    /// that holds no parented child.
     NoClipping {
         #[serde(default)]
         region: Option<Region>,
@@ -187,7 +242,9 @@ pub enum Assertion {
     /// `state-entered` events. A state that was already active throughout
     /// FAILS: the action did not enter it. `ms` is the caller's bound.
     StateEnteredWithin { state: String, ms: u64 },
-    /// Element passes WCAG contrast at the named level (AA 4.5:1 or AAA 7.0:1).
+    /// Element passes WCAG contrast at the named level: AA 4.5:1 or AAA 7:1
+    /// for normal text, AA 3:1 or AAA 4.5:1 for large-scale text (see
+    /// [`TextScale`] for which text is large).
     ContrastMeetsWcag {
         element: String,
         #[serde(default = "default_wcag_aa")]
@@ -311,6 +368,221 @@ pub enum Assertion {
         #[serde(default)]
         percentile: Option<f64>,
     },
+    /// The image (or every image) loaded. A broken one fails, even collapsed to
+    /// a zero-area box. One still loading, or lazy and not known to be
+    /// off-screen, is Unknown. Page-wide, an off-screen lazy image has not been
+    /// asked to load and is left out.
+    ///
+    /// This and the nine variants after it are the L0 image assertions (plan
+    /// Phase 8): deductions from [`crate::Element::media`], with no frame.
+    /// Without `element` each runs over every element carrying `media`, and an
+    /// absent fact is Unknown, never a pass.
+    ImageLoaded {
+        #[serde(default)]
+        element: Option<String>,
+    },
+    /// `effective_resolution` (source pixels per device pixel) is at least
+    /// `min_effective`. A vector (inline or `<img src=x.svg>`), CSS backgrounds
+    /// and `role=img` have no such density and are left out. An `img` whose
+    /// `format` names no raster may be a vector, so where it would fail it is
+    /// Unknown.
+    ImageResolutionSufficient {
+        #[serde(default)]
+        element: Option<String>,
+        #[serde(default)]
+        min_effective: Option<f64>,
+    },
+    /// `object-fit` keeps the image's shape: `contain`, `cover`, `none` and
+    /// `scale-down` cannot distort. Under `fill` it fails when the natural and
+    /// rendered aspects differ by more than `max_aspect_delta`, measured as
+    /// `max(a/b, b/a) - 1`; with no measured `object_fit` that difference is
+    /// Unknown. The
+    /// rendered size is the border box after transforms, so a non-uniform
+    /// `transform` goes unseen on the four fits that hold without reading a size,
+    /// and under `fill` a transform, padding, a border or a rotation can read as
+    /// distortion. An `img` whose `format` names no raster may be a vector, so
+    /// where it would fail it is Unknown.
+    ImageNotDistorted {
+        #[serde(default)]
+        element: Option<String>,
+        #[serde(default)]
+        max_aspect_delta: Option<f64>,
+    },
+    /// The box is sized without waiting for the image, so loading cannot shift
+    /// the layout. Judges `img`, `picture` and `video`.
+    ImageDimsReserved {
+        #[serde(default)]
+        element: Option<String>,
+    },
+    /// An `img` or `picture` that is the LCP element is not lazy and has
+    /// `fetchpriority=high`. Any other image is left out.
+    LcpImagePrioritized {
+        #[serde(default)]
+        element: Option<String>,
+    },
+    /// The image is decorative or has a text alternative that is not generic
+    /// (`image`, `logo`, a bare number, ...). Video and canvas are left out.
+    ImageHasTextAlternative {
+        #[serde(default)]
+        element: Option<String>,
+    },
+    /// `effective_resolution` is at most `max_effective`. Same exclusions as
+    /// [`Assertion::ImageResolutionSufficient`].
+    ImageNotOversized {
+        #[serde(default)]
+        element: Option<String>,
+        #[serde(default)]
+        max_effective: Option<f64>,
+    },
+    /// `transfer_bytes` is at most `max_bytes`. A hidden image is still judged,
+    /// because its bytes are paid for. An unfinished lazy image with a non-zero
+    /// box off-screen is left out with its weight unseen, which may under-count one a
+    /// browser fetched ahead of the viewport. Any other lazy image with no measured
+    /// weight is Unknown.
+    ImageWeightWithin {
+        #[serde(default)]
+        element: Option<String>,
+        #[serde(default)]
+        max_bytes: Option<u64>,
+    },
+    /// An `img` or `picture` outside the viewport is lazy. The LCP element is
+    /// left out: [`Assertion::LcpImagePrioritized`] requires the opposite of it.
+    OffscreenImageLazy {
+        #[serde(default)]
+        element: Option<String>,
+    },
+    /// No two rendered images display the same source, by `src_digest`. With
+    /// `element`, compares that image against the rest of the page. Perceptual
+    /// copies are [`Assertion::NoNearDuplicateImages`]; a shared CSS background
+    /// is how sprites work and is left out.
+    ///
+    /// **Only valid against an SDK containing ui-bridge `1667c24`** (#255).
+    /// An older SDK registers each `<picture>` twice, so every `<picture>`
+    /// reads as a duplicate.
+    NoDuplicateImages {
+        #[serde(default)]
+        element: Option<String>,
+    },
+
+    // ---- Isolated-vs-in-situ render parity (plan 2026-11-13-ui-bridge-
+    // matches-isolated-render-assertion, Phase 1) -------------------------
+    /// The registered `component` renders in situ the way the named
+    /// isolated-render `baseline` (a stored [`crate::ComponentBaseline`],
+    /// typically a Storybook story) rendered it. Compares two
+    /// [`crate::ComponentCapture`]s by STRUCTURE — read from
+    /// [`EvalContext::component_baselines`] and
+    /// [`EvalContext::component_captures`], not from the snapshot — and
+    /// reports typed findings (`size`, `clipped`, `child_identity`,
+    /// `style_delta`, `props_delta`, `portal_mismatch`) as a JSON
+    /// [`ComponentDiffReport`] in the detail.
+    ///
+    /// `size` fires only when, on one axis, BOTH the absolute root size and
+    /// the root-to-parent-content-box fill ratio differ by more than
+    /// `size_tolerance_pct` (default 5). When the absolute size differs but
+    /// the fill ratio cannot be computed (no usable `parentContentBox` on a
+    /// side, or a zero-sized one), `size` is undecided, never failed on
+    /// absolute size alone: the fill ratio is what keeps a fluid component
+    /// from reading as stretched. `style_props` (default `display`,
+    /// `fontSize`, `color`, `overflow`) are compared per tree path;
+    /// `props_delta` only with `compare_props`. An unreadable (null)
+    /// component name skips the name comparison with an `unknown_checks`
+    /// note. A viewport mismatch is reported and never fails alone: node
+    /// geometry is root-relative.
+    ///
+    /// An invalid `size_tolerance_pct` (non-finite or negative) skips the
+    /// `size` check as undecided; the rest still run.
+    ///
+    /// Answered `Unknown` before any comparison, and only for these inputs:
+    /// - no component baselines were supplied, or `baseline` is not
+    ///   registered among them (`input_missing`);
+    /// - there is no in-situ capture for `component` (`input_missing`);
+    /// - either side's `schemaVersion` is absent or is not
+    ///   [`crate::COMPONENT_CAPTURE_SCHEMA_VERSION`] (`input_missing`);
+    /// - both source shas are known and differ (`stale_input`).
+    ///
+    /// Otherwise every check that has its inputs runs, and a definite failure
+    /// outranks an undecided check: any finding is `Failed`, with each check
+    /// that could not run listed in the report's `unknown_checks`. Only when
+    /// nothing failed AND a check could not run is the answer
+    /// `Unknown{input_missing}`. Checks that cannot run:
+    /// - `size` and `clipped` when either side lacks root geometry;
+    /// - `size` when the tolerance is invalid, or on an axis whose fill ratio
+    ///   cannot be computed while its absolute size differs;
+    /// - the per-node checks when either side has no node tree or no root
+    ///   node (path `""`);
+    /// - `props_delta` when `compare_props` is set and either side has no
+    ///   props;
+    /// - `clipped`, decided per axis on both sides, at a node that on that
+    ///   axis, in situ, extends past an ancestor whose overflow is unreported,
+    ///   or where any ancestor that may clip on that axis has no rect, or that
+    ///   has no bbox (a non-finite one counts) while such an ancestor exists;
+    /// - `clipped` at a node clipped in situ on an axis while, in isolation,
+    ///   it extends past an ancestor whose overflow on that axis is
+    ///   unreported, any ancestor that may clip on that axis has no rect, or
+    ///   it has no bbox while such an ancestor exists;
+    /// - any check a capture lists in its own `unknownChecks`.
+    ///
+    /// See `assertions/component.rs`.
+    // Boxed `str`/slice fields, not `String`/`Vec`: they keep `Assertion`
+    // (and so `AssertionResult`, the `Err` of many helpers) under clippy's
+    // `result_large_err` bound. The wire is unchanged.
+    MatchesIsolatedRender {
+        component: Box<str>,
+        baseline: Box<str>,
+        /// An explicit JSON `null` takes the default, as an omitted key does.
+        #[serde(
+            default = "default_size_tolerance_pct",
+            deserialize_with = "null_as_default_size_tolerance_pct"
+        )]
+        size_tolerance_pct: f64,
+        /// An explicit JSON `null` takes the default, as an omitted key does.
+        #[serde(
+            default = "default_style_props",
+            deserialize_with = "null_as_default_style_props"
+        )]
+        style_props: Box<[String]>,
+        /// An explicit JSON `null` is `false`, as an omitted key is.
+        #[serde(default, deserialize_with = "null_as_false")]
+        compare_props: bool,
+    },
+}
+
+fn default_size_tolerance_pct() -> f64 {
+    component::DEFAULT_SIZE_TOLERANCE_PCT
+}
+
+/// `size_tolerance_pct`: `null` reads as the default rather than failing the
+/// parse, so a client that serializes an unset optional as `null` gets the
+/// same assertion as one that omits the key.
+fn null_as_default_size_tolerance_pct<'de, D>(d: D) -> Result<f64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<f64>::deserialize(d)?.unwrap_or_else(default_size_tolerance_pct))
+}
+
+fn default_style_props() -> Box<[String]> {
+    component::DEFAULT_STYLE_PROPS
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+}
+
+/// `style_props`: `null` reads as the default (see
+/// [`null_as_default_size_tolerance_pct`]).
+fn null_as_default_style_props<'de, D>(d: D) -> Result<Box<[String]>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<Box<[String]>>::deserialize(d)?.unwrap_or_else(default_style_props))
+}
+
+/// `compare_props`: `null` reads as `false`, the default.
+fn null_as_false<'de, D>(d: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<bool>::deserialize(d)?.unwrap_or(false))
 }
 
 fn default_wcag_aa() -> WcagLevel {
@@ -358,10 +630,87 @@ pub enum WcagLevel {
 }
 
 impl WcagLevel {
-    pub fn min_ratio(self) -> f64 {
+    /// The minimum contrast ratio this level demands of text at `scale`:
+    /// WCAG 2.x success criteria 1.4.3 (AA) and 1.4.6 (AAA).
+    pub fn min_ratio(self, scale: TextScale) -> f64 {
+        match (self, scale) {
+            (Self::Aa, TextScale::Normal) => 4.5,
+            (Self::Aa, TextScale::Large) => 3.0,
+            (Self::Aaa, TextScale::Normal) => 7.0,
+            (Self::Aaa, TextScale::Large) => 4.5,
+        }
+    }
+}
+
+/// WCAG's two text sizes. "Large scale" text is at least 18 point, or at
+/// least 14 point and bold, and gets the relaxed contrast thresholds
+/// ([`WcagLevel::min_ratio`]).
+///
+/// In CSS pixels (96 per inch, so 4/3 px per point) that is at least
+/// [`Self::LARGE_MIN_PX`], or at least [`Self::LARGE_BOLD_MIN_PX`] with a
+/// weight of at least [`Self::BOLD_MIN_WEIGHT`].
+///
+/// An input the producer did not measure never makes text large, because
+/// that is the lenient direction. With no `font_size_px` the text is
+/// [`Self::Normal`]; with no `font_weight` it is not bold, so it is large
+/// only when its size alone qualifies. That picks the stricter threshold, but
+/// it is not a measurement: when the verdict hangs on the scale (a ratio
+/// between the large-text and normal-text minimums) and
+/// [`Self::undetermined_by`] names a missing input, `contrast_meets_wcag`
+/// answers `unknown{input_missing}` instead of failing text it could not show
+/// was normal.
+///
+/// The comparisons run on the `f32` the snapshot carries. The UI Bridge SDK's
+/// TypeScript port of this rule is held to it by
+/// `tests/fixtures/vision_assertions_conformance.json`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextScale {
+    Normal,
+    Large,
+}
+
+impl TextScale {
+    /// 18 pt in CSS pixels.
+    pub const LARGE_MIN_PX: f32 = 24.0;
+    /// 14 pt is 18.6667 CSS px. The threshold is 18.66, which is deliberately
+    /// lenient: by under 0.007 px.
+    pub const LARGE_BOLD_MIN_PX: f32 = 18.66;
+    /// The weight at which text counts as bold: CSS `bold` computes to 700.
+    pub const BOLD_MIN_WEIGHT: f32 = 700.0;
+
+    /// The scale of `el`'s text, from its measured size and weight.
+    pub fn of(el: &crate::element_snapshot::Element) -> Self {
+        let Some(size) = el.font_size_px else {
+            return Self::Normal;
+        };
+        let bold = el.font_weight.is_some_and(|w| w >= Self::BOLD_MIN_WEIGHT);
+        if size >= Self::LARGE_MIN_PX || (bold && size >= Self::LARGE_BOLD_MIN_PX) {
+            Self::Large
+        } else {
+            Self::Normal
+        }
+    }
+
+    /// The missing input that leaves `el`'s scale undecided, if any: no
+    /// `font_size_px` at all, or a size in the bold-large band
+    /// (`LARGE_BOLD_MIN_PX..LARGE_MIN_PX`) with no `font_weight`.
+    pub fn undetermined_by(el: &crate::element_snapshot::Element) -> Option<&'static str> {
+        match el.font_size_px {
+            None => Some("`font_size_px`"),
+            Some(size)
+                if el.font_weight.is_none()
+                    && (Self::LARGE_BOLD_MIN_PX..Self::LARGE_MIN_PX).contains(&size) =>
+            {
+                Some("`font_weight`")
+            }
+            Some(_) => None,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
         match self {
-            Self::Aa => 4.5,
-            Self::Aaa => 7.0,
+            Self::Normal => "normal",
+            Self::Large => "large",
         }
     }
 }
@@ -532,17 +881,21 @@ pub struct AssertionResult {
     /// more-than-three-families drift, `elements`' 24 px target are policy
     /// choices over exact inputs and correctly state `None`.
     ///
-    /// [`Assertion::TextFitsContainer`]'s **vertical** arm IS that, and is
-    /// the one place in this evaluator where `None` is a KNOWN GAP in this
-    /// field's coverage rather than a claim of exactness. It thresholds
-    /// `bbox.h` against a hard-coded `font_size_px * 1.5` line-height guess
-    /// and its own failure detail says "text likely clipped". It states
-    /// `None` today because `1.5` is an unmeasured constant: deriving a
-    /// number from it would manufacture exactly the precision this field
-    /// exists to avoid. Its horizontal arm (`scroll_width_px` against the
-    /// box) is a real measurement and is genuinely exact. Closing the
-    /// vertical gap needs a measured line height on the wire, not a
-    /// coefficient invented here.
+    /// [`Assertion::TextFitsContainer`]'s **vertical fallback** IS that, and
+    /// is the one place in this evaluator where `None` is a KNOWN GAP in this
+    /// field's coverage rather than a claim of exactness. When the snapshot
+    /// carries no `scroll_height_px`, the vertical arm thresholds `bbox.h`
+    /// against one line: the measured `line_height_px` when the snapshot
+    /// carries it, else a hard-coded `font_size_px * 1.5` line-height guess,
+    /// and its own detail says "text likely clipped" or "estimated", naming
+    /// which was used. It states `None` in both cases: `1.5` is an unmeasured
+    /// constant, and even a measured line height stands in for the content
+    /// height it does not measure (a wrapped second line is invisible to it),
+    /// so deriving a number from either would manufacture exactly the
+    /// precision this field exists to avoid.
+    /// The measured arms (`scroll_width_px` and `scroll_height_px` against
+    /// the box) are genuinely exact, so a producer that sends
+    /// `scroll_height_px` closes the gap for its elements.
     #[serde(default)]
     pub confidence: Option<f64>,
 }
@@ -690,7 +1043,7 @@ impl BaselineEntry {
         for el in &snapshot.elements {
             // Only positioned elements can be baselined for layout-shift; a
             // bbox-less element has no geometry to compare against later.
-            if let Some(bbox) = el.bbox {
+            if let Some(bbox) = el.region() {
                 element_bboxes.insert(el.id.clone(), bbox);
             }
         }
@@ -749,6 +1102,13 @@ pub struct EvalContext<'a> {
     /// each of them `unknown{input_missing}`, naming where a timeline comes
     /// from ([`NO_TIMELINE`]).
     pub timeline: Option<&'a ChangeTimeline>,
+    /// Stored isolated-render captures, keyed by baseline name. Read only by
+    /// [`Assertion::MatchesIsolatedRender`]; `None` (or a missing name) makes
+    /// it `unknown{input_missing}`.
+    pub component_baselines: Option<&'a HashMap<String, ComponentBaseline>>,
+    /// In-situ captures, keyed by the assertion's `component` id. Read only by
+    /// [`Assertion::MatchesIsolatedRender`].
+    pub component_captures: Option<&'a HashMap<String, ComponentCapture>>,
 }
 
 /// Borrowed OCR block (avoids re-serializing the runner-side type).
@@ -820,6 +1180,17 @@ pub fn evaluate(assertion: &Assertion, ctx: &EvalContext<'_>) -> AssertionResult
         | Assertion::ImageSharpnessAtLeast { .. }
         | Assertion::ImageBlockinessWithin { .. }
         | Assertion::TextOverImageContrast { .. } => image::evaluate(a, ctx),
+        Assertion::ImageLoaded { .. }
+        | Assertion::ImageResolutionSufficient { .. }
+        | Assertion::ImageNotDistorted { .. }
+        | Assertion::ImageDimsReserved { .. }
+        | Assertion::LcpImagePrioritized { .. }
+        | Assertion::ImageHasTextAlternative { .. }
+        | Assertion::ImageNotOversized { .. }
+        | Assertion::ImageWeightWithin { .. }
+        | Assertion::OffscreenImageLazy { .. }
+        | Assertion::NoDuplicateImages { .. } => image_facts::evaluate(a, ctx),
+        Assertion::MatchesIsolatedRender { .. } => component::evaluate(a, ctx),
     }
 }
 
@@ -887,7 +1258,7 @@ fn eval_no_overlap(
             )
         }
     };
-    let a_bbox = match a.bbox {
+    let a_bbox = match a.region() {
         Some(bb) => bb,
         None => {
             return AssertionResult::unknown(
@@ -900,7 +1271,7 @@ fn eval_no_overlap(
             )
         }
     };
-    let b_bbox = match b.bbox {
+    let b_bbox = match b.region() {
         Some(bb) => bb,
         None => {
             return AssertionResult::unknown(
@@ -960,7 +1331,11 @@ fn inset_region(r: Region, inset: u32) -> Region {
 ///    paints on top; equal means neither does (document order decides, and a
 ///    snapshot does not carry it reliably — the analyzer declines to guess
 ///    there too, and so do we).
-/// 3. Neither available → the assertion cannot be answered. See below.
+/// 3. Neither available → the assertion cannot be answered:
+///    `unknown{hit_test_unmeasurable}`, the code the UI Bridge SDK's in-tab
+///    evaluator gives when no hit-test sample shows both elements. A missing
+///    operand, or missing geometry when the overlap is required, is
+///    `unknown{input_missing}` instead. See below.
 ///
 /// **On the ancestry exemption.** `analyzers::layout` skips ancestor/descendant
 /// pairs, because a descendant painting over its ancestor's box is what nesting
@@ -1019,7 +1394,7 @@ fn eval_element_above(
 
     // 2. Geometry, only when the caller requires the pair to actually overlap.
     if require_overlap {
-        let (above_bbox, below_bbox) = match (above.bbox, below.bbox) {
+        let (above_bbox, below_bbox) = match (above.region(), below.region()) {
             (Some(a), Some(b)) => (a, b),
             _ => {
                 let which = match (above.bbox.is_none(), below.bbox.is_none()) {
@@ -1078,17 +1453,21 @@ fn eval_element_above(
             (true, false) => format!("'{above_id}'"),
             _ => format!("'{below_id}'"),
         };
+        // No paint-order evidence: the same fact the SDK's in-tab evaluator
+        // reports when no hit-test sample shows both elements, so the same
+        // code (`hit_test_unmeasurable`), not `input_missing`.
         return AssertionResult::unknown(
             assertion,
-            UnknownCode::InputMissing,
+            UnknownCode::HitTestUnmeasurable,
             format!(
                 "element_above[{above_id}, {below_id}]: CANNOT ANSWER — no ordering verdict was \
-                 reached. Neither element carries an `occluded_by` attribution, and `z_index` is \
-                 missing on {which}. Reported as `unknown`, not as a failure: nothing was \
-                 measured, so nothing is known — and not as a pass either, because a vacuous \
-                 pass would silently hide the very stacking bug this assertion exists to catch. \
-                 Note `z_index` is the producer's RESOLVED, GLOBAL paint rank: a raw CSS \
-                 `z-index` value is NOT a substitute and must not be projected in its place."
+                 reached. No `occluded_by` attribution names either element as painting over \
+                 the other, and `z_index` is missing on {which}. Reported as `unknown`, not as \
+                 a failure: nothing was measured, so nothing is known — and not as a pass \
+                 either, because a vacuous pass would silently hide the very stacking bug this \
+                 assertion exists to catch. Note `z_index` is the producer's RESOLVED, GLOBAL \
+                 paint rank: a raw CSS `z-index` value is NOT a substitute and must not be \
+                 projected in its place."
             ),
         );
     };
@@ -1136,7 +1515,7 @@ fn eval_contains_text(
             // `e.bbox` is itself Option — a bbox-less element yields `None`
             // here, which simply disables the OCR-region fallback below (the
             // snapshot-text path still works).
-            Some(e) => e.bbox,
+            Some(e) => e.region(),
             None => {
                 return AssertionResult::unknown(
                     assertion,
@@ -1298,14 +1677,24 @@ fn eval_text_fits(element: String, ctx: &EvalContext<'_>) -> AssertionResult {
             )
         }
     };
-    // Two axes, and they fail differently. HORIZONTAL truncation is a
-    // measurement (`scroll_width_px` vs the box) and is the common case —
-    // a `truncate` / `text-overflow: ellipsis` label whose name is cut to
-    // a fragment. VERTICAL is an estimate from font size against the box
-    // height. Only heights were checked before, so every ellipsised label
-    // in the app passed this assertion.
+    // Two axes, and both are measurements when the producer sends them:
+    // HORIZONTAL is `scroll_width_px` against the box (the common case, a
+    // `truncate` / `text-overflow: ellipsis` label whose name is cut to a
+    // fragment), VERTICAL is `scroll_height_px` against it. Only the vertical
+    // arm has a fallback, an estimate from the font size, kept for producers
+    // that do not send `scroll_height_px` yet: the measured line height when
+    // there is one, else the font size.
+    // No text is nothing to fit, and nothing was checked: unknown, never a
+    // vacuous pass (plan 2026-11-09 Phase 0 — a verdict is never read off an
+    // absence). The conformance fixture pins this for every port.
     if el.text.is_none() {
-        return AssertionResult::pass_with(assertion, "element has no text — vacuously fits");
+        return AssertionResult::unknown(
+            assertion,
+            UnknownCode::InputMissing,
+            format!(
+                "element '{element}' carries no text, so there is no text to fit and nothing was checked"
+            ),
+        );
     }
     let bbox = match el.bbox {
         Some(bb) => bb,
@@ -1319,9 +1708,16 @@ fn eval_text_fits(element: String, ctx: &EvalContext<'_>) -> AssertionResult {
             )
         }
     };
-    // --- Horizontal: a measurement, so it is the stronger signal. ---
+    // The comparison box: the unrounded border box with its width and height
+    // rounded UP, so the box's own fractional pixel never reads as a pixel of
+    // overflow. A 119.4 px label holds 120 px of content.
+    let (box_w, box_h) = bbox.ceil_size();
+    // A failure on either arm is a verdict, whatever the other arm measured,
+    // so both are checked before an unmeasured arm can make this Unknown.
+
+    // --- Horizontal: measured, or not at all. ---
     if let Some(sw) = el.scroll_width_px {
-        if sw > bbox.w {
+        if sw > box_w {
             let how = match el.text_overflow.as_deref() {
                 Some("ellipsis") => "ellipsised",
                 Some("clip") => "clipped",
@@ -1331,42 +1727,121 @@ fn eval_text_fits(element: String, ctx: &EvalContext<'_>) -> AssertionResult {
             return AssertionResult::fail(
                 assertion,
                 format!(
-                    "text is {how}: content is {sw}px wide but the box is only {}px \
+                    "text is {how}: content is {sw}px wide but the box is only {box_w}px \
                      ({}px hidden). Full text: {shown:?}",
-                    bbox.w,
-                    sw - bbox.w
+                    sw - box_w
                 ),
             );
         }
     }
 
-    // --- Vertical: an estimate from the declared font size. ---
-    if let Some(size) = el.font_size_px {
-        // Reasonable upper bound: text line height is ~font_size * 1.5.
-        let needed = (size * 1.5).ceil() as u32;
-        if bbox.h < needed {
-            return AssertionResult::fail(
-                assertion,
-                format!(
-                    "element height {} px is less than ~1.5×{}px font ({needed} px expected) — text likely clipped",
-                    bbox.h, size
-                ),
-            );
+    // --- Vertical: measured; else estimated from the line height, then the
+    // font size; else not at all. ---
+    // A line height that is not a finite positive length measures nothing.
+    let line_height = el.line_height_px.filter(|lh| lh.is_finite() && *lh > 0.0);
+    let vertical = match (el.scroll_height_px, line_height, el.font_size_px) {
+        // The measurement decides alone. The estimates are not consulted even
+        // when they disagree: a `leading-none` label is exactly as tall as its
+        // font, which the 1.5x guess would call clipped.
+        (Some(sh), _, _) => {
+            if sh > box_h {
+                return AssertionResult::fail(
+                    assertion,
+                    format!(
+                        "text overflows vertically: content is {sh}px tall but the box is \
+                         only {box_h}px ({}px hidden)",
+                        sh - box_h
+                    ),
+                );
+            }
+            VerticalFit::Measured
         }
-    }
+        // The box must hold at least one line, at the element's own measured
+        // line height.
+        (None, Some(lh), _) => {
+            let needed = lh.ceil() as u32;
+            if box_h < needed {
+                return AssertionResult::fail(
+                    assertion,
+                    format!(
+                        "element height {box_h} px is less than its measured line height \
+                         {lh}px ({needed} px expected for one line) — text likely clipped"
+                    ),
+                );
+            }
+            VerticalFit::EstimatedFromLineHeight
+        }
+        (None, None, Some(size)) => {
+            // Reasonable upper bound: text line height is ~font_size * 1.5.
+            let needed = (size * 1.5).ceil() as u32;
+            if box_h < needed {
+                return AssertionResult::fail(
+                    assertion,
+                    format!(
+                        "element height {box_h} px is less than ~1.5×{size}px font ({needed} px \
+                         expected; estimated, no `line_height_px` measured) — text likely clipped"
+                    ),
+                );
+            }
+            VerticalFit::EstimatedFromFontSize
+        }
+        (None, None, None) => VerticalFit::Unmeasured,
+    };
 
-    // Both arms are clear — but say which ones actually RAN. An element
-    // with no `scroll_width_px` was never checked for truncation, and
-    // reporting that as an unqualified pass is what let ellipsised labels
-    // through.
-    if el.scroll_width_px.is_none() {
-        return AssertionResult::pass_with(
+    // Neither arm failed. Pass only when both of them looked: an arm that
+    // measured nothing was never checked, and reporting that as a pass is
+    // what let ellipsised labels through.
+    let horizontal_measured = el.scroll_width_px.is_some();
+    match (horizontal_measured, vertical) {
+        (true, VerticalFit::Measured) => AssertionResult::pass(assertion),
+        (true, VerticalFit::EstimatedFromLineHeight) => AssertionResult::pass_with(
             assertion,
-            "vertical fit OK; horizontal fit UNKNOWN — the snapshot carries no \
-             `scroll_width_px` for this element, so truncation was not checked",
-        );
+            "horizontal fit measured; vertical fit ESTIMATED as one line at the measured \
+             `line_height_px`, because the snapshot carries no `scroll_height_px` for this \
+             element",
+        ),
+        (true, VerticalFit::EstimatedFromFontSize) => AssertionResult::pass_with(
+            assertion,
+            "horizontal fit measured; vertical fit ESTIMATED from the font size (~1.5x), \
+             because the snapshot carries no `scroll_height_px` and no positive `line_height_px` \
+             for this element",
+        ),
+        (_, _) => {
+            let mut unmeasured = Vec::with_capacity(2);
+            if !horizontal_measured {
+                unmeasured.push("horizontal fit (no `scroll_width_px`)");
+            }
+            if vertical == VerticalFit::Unmeasured {
+                unmeasured.push(
+                    "vertical fit (no `scroll_height_px`, no positive `line_height_px` and no \
+                     `font_size_px`)",
+                );
+            }
+            AssertionResult::unknown(
+                assertion,
+                UnknownCode::InputMissing,
+                format!(
+                    "element '{element}': the snapshot does not measure its {}, so that was \
+                     never checked, and nothing it did measure failed",
+                    unmeasured.join(" or its ")
+                ),
+            )
+        }
     }
-    AssertionResult::pass(assertion)
+}
+
+/// How [`eval_text_fits`]' vertical arm was decided, when it did not fail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VerticalFit {
+    /// `scroll_height_px` against the box.
+    Measured,
+    /// One line at the measured `line_height_px` against the box: an
+    /// estimate, since the content height itself was not measured.
+    EstimatedFromLineHeight,
+    /// The `font_size_px * 1.5` fallback.
+    EstimatedFromFontSize,
+    /// None of the inputs was on the snapshot.
+    Unmeasured,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1411,7 +1886,7 @@ fn eval_aligned(
                 )
             }
         };
-        let bbox = match el.bbox {
+        let bbox = match el.region() {
             Some(bb) => bb,
             None => {
                 return AssertionResult::fail(
@@ -1739,7 +2214,7 @@ fn eval_layout_shift(
     let mut worst: Option<(String, u32)> = None;
     for el in &snap.elements {
         // Skip bbox-less elements: no current geometry to compare to baseline.
-        let Some(cur) = el.bbox else { continue };
+        let Some(cur) = el.region() else { continue };
         if let Some(prev) = entry.element_bboxes.get(&el.id) {
             let dx = prev.x.abs_diff(cur.x);
             let dy = prev.y.abs_diff(cur.y);
@@ -1777,40 +2252,122 @@ fn eval_no_clipping(scope: Option<Region>, ctx: &EvalContext<'_>) -> AssertionRe
         Ok(s) => s,
         Err(r) => return r,
     };
-    // Build a parent → bbox map for O(1) lookup. Only positioned elements
-    // are clip candidates / clip ancestors.
-    let mut bbox_by_id: HashMap<&str, Region> = HashMap::with_capacity(snap.elements.len());
-    for el in &snap.elements {
-        if let Some(bbox) = el.bbox {
-            bbox_by_id.insert(el.id.as_str(), bbox);
-        }
+    // The parent is read from `parent_id`, so a snapshot that carries none
+    // has no hierarchy to check. "No child extends past its parent" over no
+    // children at all is a vacuous pass, and it was how every page from a
+    // producer that emits no `parent_id` cleared this assertion.
+    if !snap.elements.iter().any(|el| el.parent_id.is_some()) {
+        return AssertionResult::unknown(
+            assertion,
+            UnknownCode::InputMissing,
+            "no element in the snapshot carries a `parent_id`, so there is no parent to clip \
+             against and nothing was checked. The producer must send each element's \
+             `parent_id` for no_clipping to answer",
+        );
     }
-    let mut offender: Option<(String, String)> = None;
+    // Index the elements by id for the ancestor walk. The first element with
+    // an id wins, as in [`ElementSnapshot::get`].
+    let mut by_id: HashMap<&str, &crate::element_snapshot::Element> =
+        HashMap::with_capacity(snap.elements.len());
+    for el in &snap.elements {
+        by_id.entry(el.id.as_str()).or_insert(el);
+    }
+    // (child, compared ancestor, whether that ancestor is the direct parent)
+    let mut offender: Option<(String, String, bool)> = None;
+    // Pairs actually compared. A chain whose first non-skipped ancestor is
+    // unregistered or bbox-less, a chain with no clipping ancestor at all, a
+    // bbox-less child, or a region holding no child compares nothing — and
+    // nothing compared is unknown, not a pass.
+    let mut compared = 0usize;
     for el in &snap.elements {
         // A bbox-less child has no geometry to clip — skip it.
-        let Some(el_bbox) = el.bbox else { continue };
-        if let Some(parent_id) = &el.parent_id {
-            // Parent must also be positioned to be a clip ancestor.
-            if let Some(parent_bbox) = bbox_by_id.get(parent_id.as_str()) {
-                if let Some(r) = scope {
-                    if !regions_overlap(r, el_bbox) {
-                        continue;
-                    }
-                }
-                if !region_contains(*parent_bbox, el_bbox) {
-                    offender = Some((el.id.clone(), parent_id.clone()));
-                    break;
-                }
+        let Some(el_bbox) = el.region() else { continue };
+        let Some(parent_id) = &el.parent_id else {
+            continue;
+        };
+        let Some((ancestor_id, ancestor_bbox)) =
+            nearest_clipping_ancestor(el.id.as_str(), parent_id, &by_id)
+        else {
+            continue;
+        };
+        if let Some(r) = scope {
+            if !regions_overlap(r, el_bbox) {
+                continue;
             }
         }
+        compared += 1;
+        if !region_contains(ancestor_bbox, el_bbox) {
+            offender = Some((
+                el.id.clone(),
+                ancestor_id.to_string(),
+                ancestor_id == parent_id.as_str(),
+            ));
+            break;
+        }
     }
-    if let Some((child, parent)) = offender {
-        AssertionResult::fail(
+    if let Some((child, ancestor, is_parent)) = offender {
+        let detail = if is_parent {
+            format!("element '{child}' extends past its parent '{ancestor}'")
+        } else {
+            format!(
+                "element '{child}' extends past its clipping ancestor '{ancestor}' (the \
+                 ancestors between them do not clip: `clips_children: false`)"
+            )
+        };
+        AssertionResult::fail(assertion, detail)
+    } else if compared == 0 {
+        AssertionResult::unknown(
             assertion,
-            format!("element '{child}' extends past its parent '{parent}'"),
+            UnknownCode::InputMissing,
+            format!(
+                "no child/ancestor pair was compared: no element{} has a bbox and a `parent_id` \
+                 chain reaching a registered, possibly clipping ancestor (one not marked \
+                 `clips_children: false`) with a bbox, so nothing was checked",
+                if scope.is_some() {
+                    " in the region"
+                } else {
+                    ""
+                }
+            ),
         )
     } else {
         AssertionResult::pass(assertion)
+    }
+}
+
+/// The ancestor [`Assertion::NoClipping`] compares a child against, starting
+/// the walk at the child's `parent_id`: ancestors measured as NOT clipping
+/// (`clips_children: Some(false)`) are skipped, and the first one that is not
+/// (`Some(true)`, or `None` = unmeasured, which may clip) is the answer —
+/// when it is registered and has a bbox. When that first non-skipped ancestor
+/// is unregistered or bbox-less, or the chain ends (or cycles) before one is
+/// found, nothing is compared for this child: `None`.
+///
+/// The visited set is seeded with the child's own id, so a cycle that leads
+/// back to the child yields `None` rather than the child as its own clipping
+/// ancestor (a self-comparison would always pass). Every step visits a
+/// distinct id, so the walk is bounded by the element count and any
+/// `parent_id` cycle terminates.
+fn nearest_clipping_ancestor<'a>(
+    child_id: &'a str,
+    parent_id: &'a str,
+    by_id: &HashMap<&'a str, &'a crate::element_snapshot::Element>,
+) -> Option<(&'a str, Region)> {
+    let mut visited: HashSet<&str> = HashSet::from([child_id]);
+    let mut current = parent_id;
+    loop {
+        if !visited.insert(current) {
+            // A `parent_id` cycle (possibly back to the child): no clipping
+            // ancestor was found.
+            return None;
+        }
+        let ancestor = by_id.get(current)?;
+        if ancestor.clips_children == Some(false) {
+            // Measured as not clipping (overflow: visible): look further up.
+            current = ancestor.parent_id.as_deref()?;
+            continue;
+        }
+        return ancestor.region().map(|r| (ancestor.id.as_str(), r));
     }
 }
 
@@ -1852,17 +2409,42 @@ fn eval_contrast(element: String, level: WcagLevel, ctx: &EvalContext<'_>) -> As
         }
     };
     let ratio = crate::analyzers::color::wcag_contrast(fg, bg);
-    let needed = level.min_ratio();
+    let scale = TextScale::of(el);
+    let needed = level.min_ratio(scale);
+    let text = scale.as_str();
     if ratio < needed {
+        // Below the normal-text minimum but at or above the large-text one:
+        // the verdict hangs on the scale, so an unmeasured size or weight
+        // leaves it unknown rather than failed.
+        let large_needed = level.min_ratio(TextScale::Large);
+        let undecided = TextScale::undetermined_by(el).filter(|_| ratio >= large_needed);
+        if let Some(missing) = undecided {
+            return AssertionResult::unknown(
+                assertion,
+                UnknownCode::InputMissing,
+                format!(
+                    "contrast ratio {ratio:.2}:1 meets the WCAG {level:?} large-text minimum \
+                     {large_needed:.1}:1 but not the normal-text minimum {needed:.1}:1, and the \
+                     snapshot carries no {missing}, so whether the text is large was never \
+                     measured"
+                ),
+            );
+        }
         AssertionResult::fail(
             assertion,
             format!(
-                "contrast ratio {:.2}:1 below WCAG {:?} minimum {:.1}:1",
+                "contrast ratio {:.2}:1 below WCAG {:?} minimum {:.1}:1 for {text} text",
                 ratio, level, needed
             ),
         )
     } else {
-        AssertionResult::pass_with(assertion, format!("contrast ratio {:.2}:1", ratio))
+        AssertionResult::pass_with(
+            assertion,
+            format!(
+                "contrast ratio {:.2}:1 (WCAG {:?} needs {:.1}:1 for {text} text)",
+                ratio, level, needed
+            ),
+        )
     }
 }
 
@@ -2274,7 +2856,7 @@ mod tests {
     fn el(id: &str, x: i32, y: i32, w: u32, h: u32) -> Element {
         Element {
             id: id.into(),
-            bbox: Some(Region { x, y, w, h }),
+            bbox: Some(Region { x, y, w, h }.into()),
             text: None,
             role: None,
             interactable: false,
@@ -2357,24 +2939,30 @@ mod tests {
         snap_of(vec![
             Element {
                 id: "title-bar".into(),
-                bbox: Some(Region {
-                    x: 0,
-                    y: 0,
-                    w: 1000,
-                    h: 48,
-                }),
+                bbox: Some(
+                    Region {
+                        x: 0,
+                        y: 0,
+                        w: 1000,
+                        h: 48,
+                    }
+                    .into(),
+                ),
                 z_index: Some(10),
                 ..Default::default()
             },
             Element {
                 // CSS `z-50`, resolved inside the title bar's context.
                 id: "title-bar-dropdown".into(),
-                bbox: Some(Region {
-                    x: 700,
-                    y: 40,
-                    w: 240,
-                    h: 300,
-                }),
+                bbox: Some(
+                    Region {
+                        x: 700,
+                        y: 40,
+                        w: 240,
+                        h: 300,
+                    }
+                    .into(),
+                ),
                 parent_id: Some("title-bar".into()),
                 z_index: Some(11),
                 ..Default::default()
@@ -2382,12 +2970,15 @@ mod tests {
             Element {
                 // CSS `z-20`, a sibling stacking context of the title bar's.
                 id: "prompts-panel".into(),
-                bbox: Some(Region {
-                    x: 600,
-                    y: 0,
-                    w: 400,
-                    h: 800,
-                }),
+                bbox: Some(
+                    Region {
+                        x: 600,
+                        y: 0,
+                        w: 400,
+                        h: 800,
+                    }
+                    .into(),
+                ),
                 z_index: Some(20),
                 ..Default::default()
             },
@@ -2431,23 +3022,29 @@ mod tests {
         let snap = snap_of(vec![
             Element {
                 id: "dropdown".into(),
-                bbox: Some(Region {
-                    x: 0,
-                    y: 0,
-                    w: 100,
-                    h: 100,
-                }),
+                bbox: Some(
+                    Region {
+                        x: 0,
+                        y: 0,
+                        w: 100,
+                        h: 100,
+                    }
+                    .into(),
+                ),
                 z_index: Some(1),
                 ..Default::default()
             },
             Element {
                 id: "panel".into(),
-                bbox: Some(Region {
-                    x: 50,
-                    y: 50,
-                    w: 100,
-                    h: 100,
-                }),
+                bbox: Some(
+                    Region {
+                        x: 50,
+                        y: 50,
+                        w: 100,
+                        h: 100,
+                    }
+                    .into(),
+                ),
                 z_index: Some(99),
                 occluded_by: Some("dropdown".into()),
                 ..Default::default()
@@ -2469,12 +3066,15 @@ mod tests {
             el("a", 0, 0, 100, 100),
             Element {
                 id: "b".into(),
-                bbox: Some(Region {
-                    x: 50,
-                    y: 50,
-                    w: 100,
-                    h: 100,
-                }),
+                bbox: Some(
+                    Region {
+                        x: 50,
+                        y: 50,
+                        w: 100,
+                        h: 100,
+                    }
+                    .into(),
+                ),
                 z_index: Some(3),
                 ..Default::default()
             },
@@ -2484,6 +3084,10 @@ mod tests {
             !res.passed,
             "a vacuous pass here hides the bug being hunted"
         );
+        // No paint-order evidence is the hit-test's own unknown, not a
+        // missing input: both operands and their geometry were supplied.
+        assert_eq!(res.outcome, AssertionOutcome::Unknown);
+        assert_eq!(res.code, Some(UnknownCode::HitTestUnmeasurable));
         let detail = res.detail.unwrap();
         assert!(detail.contains("CANNOT ANSWER"), "{detail}");
         assert!(detail.contains("'a'"), "must name the element: {detail}");
@@ -2496,23 +3100,29 @@ mod tests {
         let snap = snap_of(vec![
             Element {
                 id: "a".into(),
-                bbox: Some(Region {
-                    x: 0,
-                    y: 0,
-                    w: 100,
-                    h: 100,
-                }),
+                bbox: Some(
+                    Region {
+                        x: 0,
+                        y: 0,
+                        w: 100,
+                        h: 100,
+                    }
+                    .into(),
+                ),
                 z_index: Some(7),
                 ..Default::default()
             },
             Element {
                 id: "b".into(),
-                bbox: Some(Region {
-                    x: 50,
-                    y: 50,
-                    w: 100,
-                    h: 100,
-                }),
+                bbox: Some(
+                    Region {
+                        x: 50,
+                        y: 50,
+                        w: 100,
+                        h: 100,
+                    }
+                    .into(),
+                ),
                 z_index: Some(7),
                 ..Default::default()
             },
@@ -2549,23 +3159,29 @@ mod tests {
         let snap = snap_of(vec![
             Element {
                 id: "a".into(),
-                bbox: Some(Region {
-                    x: 0,
-                    y: 0,
-                    w: 50,
-                    h: 50,
-                }),
+                bbox: Some(
+                    Region {
+                        x: 0,
+                        y: 0,
+                        w: 50,
+                        h: 50,
+                    }
+                    .into(),
+                ),
                 z_index: Some(5),
                 ..Default::default()
             },
             Element {
                 id: "b".into(),
-                bbox: Some(Region {
-                    x: 500,
-                    y: 500,
-                    w: 50,
-                    h: 50,
-                }),
+                bbox: Some(
+                    Region {
+                        x: 500,
+                        y: 500,
+                        w: 50,
+                        h: 50,
+                    }
+                    .into(),
+                ),
                 z_index: Some(1),
                 ..Default::default()
             },
@@ -2600,12 +3216,15 @@ mod tests {
         // 2. equal z_index
         let z = |id: &str, x: i32, zi: i32| Element {
             id: id.into(),
-            bbox: Some(Region {
-                x,
-                y: 0,
-                w: 100,
-                h: 100,
-            }),
+            bbox: Some(
+                Region {
+                    x,
+                    y: 0,
+                    w: 100,
+                    h: 100,
+                }
+                .into(),
+            ),
             z_index: Some(zi),
             ..Default::default()
         };
@@ -2654,12 +3273,15 @@ mod tests {
             el("b", 50, 50, 100, 100),
             Element {
                 id: "c".into(),
-                bbox: Some(Region {
-                    x: 0,
-                    y: 0,
-                    w: 10,
-                    h: 10,
-                }),
+                bbox: Some(
+                    Region {
+                        x: 0,
+                        y: 0,
+                        w: 10,
+                        h: 10,
+                    }
+                    .into(),
+                ),
                 text: Some("hello".into()),
                 fg_color: Some(Rgb::new(0, 0, 0)),
                 bg_color: Some(Rgb::new(255, 255, 255)),
@@ -2779,12 +3401,15 @@ mod tests {
     fn cannot_answer_is_unknown_while_a_real_inversion_is_failed() {
         let z = |id: &str, zi: Option<i32>| Element {
             id: id.into(),
-            bbox: Some(Region {
-                x: 0,
-                y: 0,
-                w: 100,
-                h: 100,
-            }),
+            bbox: Some(
+                Region {
+                    x: 0,
+                    y: 0,
+                    w: 100,
+                    h: 100,
+                }
+                .into(),
+            ),
             z_index: zi,
             ..Default::default()
         };
@@ -3335,7 +3960,7 @@ mod tests {
     fn the_code_key_is_on_the_wire_iff_unknown() {
         let snap = snap_of(vec![el("a", 0, 0, 100, 100), el("b", 50, 50, 100, 100)]);
         let unknown = serde_json::to_value(eval_on(&snap, &above(["a", "b"], true))).unwrap();
-        assert_eq!(unknown["code"], serde_json::json!("input_missing"));
+        assert_eq!(unknown["code"], serde_json::json!("hit_test_unmeasurable"));
         let failed = serde_json::to_value(eval_on(
             &snap,
             &Assertion::NoOverlap {
@@ -3478,6 +4103,70 @@ mod tests {
         };
         let res = evaluate(&Assertion::NoClipping { region: None }, &ctx);
         assert!(!res.passed);
+    }
+
+    #[test]
+    fn no_clipping_names_the_clipping_ancestor_it_compared() {
+        let mut card = el("card", 0, 0, 100, 100);
+        card.clips_children = Some(true);
+        let mut row = el("row", 10, 10, 20, 20);
+        row.parent_id = Some("card".into());
+        row.clips_children = Some(false);
+        let mut badge = el("badge", 90, 10, 50, 10); // past card, via row
+        badge.parent_id = Some("row".into());
+        let snap = snap_of(vec![card, row, badge]);
+        let ctx = EvalContext {
+            snapshot: Some(&snap),
+            ..Default::default()
+        };
+        let res = evaluate(&Assertion::NoClipping { region: None }, &ctx);
+        assert_eq!(res.outcome, AssertionOutcome::Failed, "{:?}", res.detail);
+        let detail = res.detail.unwrap_or_default();
+        assert!(
+            detail.contains("clipping ancestor 'card'"),
+            "the detail must name the ancestor actually compared: {detail}"
+        );
+    }
+
+    #[test]
+    fn no_clipping_cycle_back_to_the_child_compares_nothing() {
+        // a's chain: b (no bbox, overflow-visible, skipped) -> a itself. The
+        // child must never become its own clipping ancestor: a self-compare
+        // always passes.
+        let mut a = el("a", 0, 0, 10, 10);
+        a.parent_id = Some("b".into());
+        let b = Element {
+            id: "b".into(),
+            parent_id: Some("a".into()),
+            clips_children: Some(false),
+            ..Default::default()
+        };
+        let snap = snap_of(vec![a, b]);
+        let ctx = EvalContext {
+            snapshot: Some(&snap),
+            ..Default::default()
+        };
+        let res = evaluate(&Assertion::NoClipping { region: None }, &ctx);
+        assert_eq!(res.outcome, AssertionOutcome::Unknown, "{:?}", res.detail);
+    }
+
+    #[test]
+    fn no_clipping_ancestor_walk_terminates_on_a_parent_id_cycle() {
+        // Two overflow-visible elements naming each other as parent: the
+        // walk must stop, and with no clipping ancestor nothing is compared.
+        let mut a = el("a", 0, 0, 10, 10);
+        a.parent_id = Some("b".into());
+        a.clips_children = Some(false);
+        let mut b = el("b", 0, 0, 10, 10);
+        b.parent_id = Some("a".into());
+        b.clips_children = Some(false);
+        let snap = snap_of(vec![a, b]);
+        let ctx = EvalContext {
+            snapshot: Some(&snap),
+            ..Default::default()
+        };
+        let res = evaluate(&Assertion::NoClipping { region: None }, &ctx);
+        assert_eq!(res.outcome, AssertionOutcome::Unknown, "{:?}", res.detail);
     }
 
     #[test]
@@ -3783,9 +4472,10 @@ mod tests {
     }
 
     #[test]
-    fn text_fits_reports_horizontal_unknown_when_scroll_width_is_absent() {
-        // The un-measured axis must not read as a clean pass — that silent
-        // pass is the defect this arm exists to close.
+    fn text_fits_is_unknown_when_scroll_width_is_absent() {
+        // The un-measured axis must not read as a pass, even a qualified
+        // one: that silent pass is the defect this arm exists to close. The
+        // vertical estimate fits here, and it is still not enough.
         let mut e = el("label", 0, 0, 80, 20);
         e.text = Some("qontinui-web-frontend".into());
         e.font_size_px = Some(10.0);
@@ -3800,12 +4490,49 @@ mod tests {
             },
             &ctx,
         );
-        assert!(res.passed, "vertical fit is genuinely OK here");
+        assert_eq!(res.outcome, AssertionOutcome::Unknown, "{:?}", res.detail);
+        assert_eq!(res.code, Some(UnknownCode::InputMissing));
         let d = res.detail.unwrap_or_default();
         assert!(
-            d.contains("UNKNOWN"),
-            "an unchecked axis must say so, not pass silently: {d}"
+            d.contains("scroll_width_px"),
+            "the detail must name the missing measurement: {d}"
         );
+    }
+
+    /// The large-text boundaries, on the `f32` the snapshot carries. 18.66
+    /// is taken exactly as the producer sends it, and an unmeasured input
+    /// never makes text large.
+    #[test]
+    fn text_scale_reads_size_and_weight_and_never_assumes_large() {
+        let text = |size: Option<f32>, weight: Option<f32>| Element {
+            id: "t".into(),
+            font_size_px: size,
+            font_weight: weight,
+            ..Default::default()
+        };
+        let cases = [
+            (None, None, TextScale::Normal),
+            (None, Some(900.0), TextScale::Normal),
+            (Some(23.99), None, TextScale::Normal),
+            (Some(24.0), None, TextScale::Large),
+            (Some(18.66), None, TextScale::Normal),
+            (Some(18.66), Some(699.0), TextScale::Normal),
+            (Some(18.66), Some(700.0), TextScale::Large),
+            (Some(18.65), Some(700.0), TextScale::Normal),
+            (Some(20.0), Some(950.5), TextScale::Large),
+        ];
+        for (size, weight, want) in cases {
+            assert_eq!(
+                TextScale::of(&text(size, weight)),
+                want,
+                "size {size:?}, weight {weight:?}"
+            );
+        }
+        // ...and the four thresholds it selects.
+        assert_eq!(WcagLevel::Aa.min_ratio(TextScale::Normal), 4.5);
+        assert_eq!(WcagLevel::Aa.min_ratio(TextScale::Large), 3.0);
+        assert_eq!(WcagLevel::Aaa.min_ratio(TextScale::Normal), 7.0);
+        assert_eq!(WcagLevel::Aaa.min_ratio(TextScale::Large), 4.5);
     }
 
     #[test]
@@ -3849,12 +4576,15 @@ mod tests {
             elements: vec![
                 Element {
                     id: "hero".into(),
-                    bbox: Some(Region {
-                        x: 0,
-                        y: 0,
-                        w: 200,
-                        h: 100,
-                    }),
+                    bbox: Some(
+                        Region {
+                            x: 0,
+                            y: 0,
+                            w: 200,
+                            h: 100,
+                        }
+                        .into(),
+                    ),
                     media: Some(ElementMedia {
                         object_fit: Some(ObjectFit::Fill),
                         ..ElementMedia::new(MediaKind::Img)
@@ -3863,12 +4593,15 @@ mod tests {
                 },
                 Element {
                     id: "heading".into(),
-                    bbox: Some(Region {
-                        x: 20,
-                        y: 30,
-                        w: 120,
-                        h: 30,
-                    }),
+                    bbox: Some(
+                        Region {
+                            x: 20,
+                            y: 30,
+                            w: 120,
+                            h: 30,
+                        }
+                        .into(),
+                    ),
                     text: Some("Summer sale".into()),
                     fg_color: Some(Rgb::new(255, 255, 255)),
                     ..Default::default()

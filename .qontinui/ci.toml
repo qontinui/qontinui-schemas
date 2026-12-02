@@ -92,10 +92,12 @@
 #    that reads the PULL REQUEST's commits. This lane dispatches a SHA; there is
 #    no pull request in scope and no Action runtime to host.
 #
-# 4. secret-scan.yml — its gitleaks step is `curl … | tar -xz` (a pipe, banned
-#    in argv) and then scopes the scan with
-#    `--log-opts=<base.sha>..<head.sha>` taken from the pull_request event
-#    context, which this lane does not have. Note candidate-ci.yml already
+# 4. secret-scan.yml —
+#    its gitleaks fetch (.github/scripts/fetch-gitleaks.sh) downloads a pinned
+#    linux_x64 tarball from github.com at run time (gitleaks is not in the
+#    ci_node tool registry), and its scan step then scopes the scan with
+#    `--log-opts=<base.sha>..<head.sha>` from the pull_request event context,
+#    which this lane does not have. Note candidate-ci.yml already
 #    records that this check "is empty off a PR (would fail)".
 #
 # 5. publish.yml, publish-rust.yml, release-please.yml — tag/release lanes, not
@@ -134,11 +136,15 @@
 #    There is no tool registry on main at all (no ci_node/tools.rs, no `tools`
 #    key); tool provisioning is what runner#1017 adds. So this lane provisions
 #    NOTHING, and "needs nothing" is emphatically not what that means: every
-#    step below assumes a stable Rust toolchain WITH the `clippy` and `rustfmt`
-#    components already on PATH. The Actions lane gets those from
-#    `dtolnay/rust-toolchain@stable`, which is an Action, not a command. On a
-#    machine without them the fmt and clippy steps fail on a missing binary,
-#    which is a HOST problem this manifest cannot fix and must not pretend to.
+#    step below assumes the Rust toolchain rust-toolchain.toml pins (1.95.0)
+#    WITH the `clippy` and `rustfmt` components. The Actions lane installs it
+#    with `dtolnay/rust-toolchain`, which is an Action, not a command. On a CI
+#    node that manages Rust through rustup, the pin is provisioned IMPLICITLY:
+#    the first cargo call (`cargo fetch --locked`) auto-installs 1.95.0 with
+#    both components, unless RUSTUP_AUTO_INSTALL=0. A node without rustup (a
+#    distro cargo) ignores the file and runs its own version, and one without
+#    clippy or rustfmt fails those steps on a missing binary, which is a HOST
+#    problem this manifest cannot fix and must not pretend to.
 #
 # 8. NO Swatinem/rust-cache EQUIVALENT. The Actions lane restores a warm cargo
 #    cache; a cold CI node compiles the workspace from scratch, which is why the
@@ -156,6 +162,34 @@
 #    version 1, whose one job runs on whatever OS the dispatched host has, so it
 #    cannot pin a Windows leg. A version 2 manifest can (`os = "windows"` on a
 #    job) once this repo's executors all understand v2.
+#
+# 11. rust-ci's "ci-exec's Unix extractor tests ran on this leg" step is NOT
+#    mirrored. It reads $RUNNER_TEMP/cargo-test.out, a log file that only the
+#    Actions `cargo test` step writes, and fails unless ci-exec's three
+#    extractor regression tests printed `... ok` in it. This lane's
+#    `rust-test` step leaves no such log for a later step to read. (Plan
+#    2026-11-06-ci-node-provisioning-children-inherit-only-an-allowlisted-environment,
+#    Phase 4.)
+#
+# 12. The provisioning env e2e (the provisioning-env-e2e-linux job's
+#    actions/setup-python and actions/setup-node steps and "Provisioning env
+#    e2e", and the same three in ci-exec-windows) is NOT mirrored. The test needs a host Python 3
+#    interpreter with `venv`, which the CI-node lane refuses to install
+#    (`no_python_refusal` in ci-exec/src/tools.rs: the lane provisions node and
+#    Python PACKAGES, never an interpreter), plus the two setup actions, which
+#    are Actions, not commands. It also runs the test binary it recovers from
+#    the Actions `cargo test` step's log rather than invoking cargo again.
+#    (Same plan, Phase 3.)
+#
+# 13. rust-ci.yml's `ledger-envelope-engines` job is NOT mirrored. It passes
+#    the ledger envelope corpus to the next command through
+#    LEDGER_ENVELOPE_CORPUS_OUT, which is not in ENV_ALLOWLIST, and its checker
+#    needs a Python 3 interpreter with `venv` (refused here for gap 12's reason,
+#    `no_python_refusal`) plus node, both installed by the setup-python and
+#    setup-node actions, which are Actions, not commands. The Rust-engine half —
+#    `the_schema_and_validate_agree_on_the_corpus` in
+#    rust/tests/ledger_envelope_golden.rs — does run here, inside `rust-test`.
+#    (Plan 2026-11-24-ledger-envelope-schema-agreement-under-ajv-and-python-jsonschema.)
 # ===========================================================================
 
 version = 1
@@ -236,7 +270,7 @@ name = "rust-clippy"
 # than through a tiered [lints.clippy] table, so dropping it would silently
 # weaken the gate (the opposite of coord's manifest, where ADDING it would
 # strengthen the gate past what CI enforces).
-command = ["cargo", "clippy", "--workspace", "--all-targets", "--features", "qontinui-ci-exec/import,qontinui-types/host-probe", "--", "-D", "warnings"]
+command = ["cargo", "clippy", "--workspace", "--all-targets", "--features", "qontinui-ci-exec/import,qontinui-types/host-probe,qontinui-types/measurement-decl", "--", "-D", "warnings"]
 timeout_secs = 7200
 
 [[steps]]
@@ -252,7 +286,7 @@ name = "rust-build"
 # rust-vision-core's `vision-audit` bin, the examples and the test targets into
 # the compile, so a break confined to a non-lib target is caught here rather
 # than at publish time.
-command = ["cargo", "build", "--workspace", "--all-targets", "--features", "qontinui-ci-exec/import,qontinui-types/host-probe"]
+command = ["cargo", "build", "--workspace", "--all-targets", "--features", "qontinui-ci-exec/import,qontinui-types/host-probe,qontinui-types/measurement-decl"]
 timeout_secs = 7200
 
 [[steps]]
@@ -275,5 +309,5 @@ name = "rust-test"
 # its tests stands up a tokio runtime in its own process at ~1 GiB; these four
 # crates are serde types, tree-sitter bindings and an image pipeline sharing a
 # single test process. Revisit if a dispatch on a real host says otherwise.
-command = ["cargo", "test", "--workspace", "--features", "qontinui-ci-exec/import,qontinui-types/host-probe"]
+command = ["cargo", "test", "--workspace", "--features", "qontinui-ci-exec/import,qontinui-types/host-probe,qontinui-types/measurement-decl"]
 timeout_secs = 7200

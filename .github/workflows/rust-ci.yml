@@ -33,8 +33,9 @@ name: Rust CI
 #     require it green for the tagged commit before publishing, and lets
 #     candidate-ci.yml run it on coord's merge-candidate refs. The `route`
 #     job below may move the Linux `rust-ci` job onto the self-hosted pool
-#     for candidate-ci.yml and for this file's own push / dispatch runs —
-#     never for publish-rust.yml, and never for a pull_request.
+#     for candidate-ci.yml and for this file's own push / dispatch /
+#     same-repo pull_request runs — never for publish-rust.yml, and never
+#     for a fork pull_request.
 
 on:
   pull_request:
@@ -62,6 +63,11 @@ on:
       # its only validator: a data-only edit must still run it on main.
       - "fleet-nouns.toml"
       - ".github/scripts/fleet-nouns-portability.*"
+      # The ledger envelope's cross-engine checker and its pinned dependencies
+      # (the ledger-envelope-engines job). `*` does not cross `/`, so the
+      # lockfile directory needs its own entry.
+      - ".github/scripts/ledger-envelope-engines.*"
+      - ".github/scripts/ledger-envelope-engines/**"
       # Not a workspace member either: rust/tests/glossary_source.rs is the
       # glossary source's only validator (invariants, fleet nouns, the version
       # guard, and drift of BOTH generated tables — rust/src/glossary/generated.rs
@@ -76,18 +82,29 @@ on:
 jobs:
   # ── Where the Linux `rust-ci` job runs ──────────────────────────────────
   #
-  # On a run that is NOT a pull_request (coord's merge-candidate refs, through
-  # candidate-ci.yml; main pushes; workflow_dispatch) this job decides whether
+  # On a run that is NOT a fork pull_request (coord's merge-candidate refs,
+  # through candidate-ci.yml; main pushes; workflow_dispatch; same-repo
+  # pull_requests) this job decides whether
   # `rust-ci` runs on the self-hosted pool `[self-hosted, Linux, X64, ram-16g]`
   # or on the free GitHub-hosted `ubuntu-latest` floor. On 2026-11-03 the pool
   # is four repo-level registrations on nawa (`nawa-schemas-1..4`, 60 GiB
   # MemoryHigh units). Why: the org is on GitHub Free, about 20 concurrent
   # hosted jobs shared by every public repo's PR CI, and candidate CI queued
   # behind them (queue-wait p90 16.6 min, max 22.6, over ~12 merge-candidate
-  # runs measured 2026-11-03, for a job that runs 3-7 min). pull_request runs
-  # never reach the pool and skip this job: a fork PR must not run on a fleet
-  # host (decision_record self-hosted-runners-on-public-repos), and a PR
-  # backlog would saturate a pool sized for the train.
+  # runs measured 2026-11-03, for a job that runs 3-7 min). A FORK
+  # pull_request never reaches the pool and skips this job.
+  #
+  # PULL REQUESTS ROUTE TOO (2026-11-11). A same-repo pull_request routes
+  # exactly like a push: external PRs are prohibited on every qontinui repo, so
+  # a PR run executes the same code a push run would and repo visibility is not
+  # a trust boundary (decision_record self-hosted-runners-on-public-repos,
+  # amendment 2026-11-04; policy production-and-cost
+  # external-prs-are-prohibited-so-public-repo-ci-is-not-a-trust-boundary).
+  # A FORK pull_request (head repo != this repo) still goes to the floor: an
+  # optional free guard on top of the fork-PR approval policy,
+  # `all_external_contributors`, which stays. A PR backlog is a capacity
+  # question, and the router's SATURATED / STALLED overflow under `auto` is
+  # what bounds it; the forced `self-hosted` lane gives that overflow up.
   #
   # The CALLER is checked as well as the event. publish-rust.yml calls this
   # workflow as the gate before a crates.io upload, and that run stays on the
@@ -146,7 +163,7 @@ jobs:
   # out or is skipped leaves rust-ci on the floor (or, forced, on the pool),
   # never SKIPPED, which coord's check classification would count as passing.
   route:
-    if: ${{ github.run_attempt == 1 && github.event_name != 'pull_request' && vars.SCHEMAS_CI_LINUX_LANE == 'auto' && (contains(github.workflow_ref, '/.github/workflows/rust-ci.yml@') || contains(github.workflow_ref, '/.github/workflows/candidate-ci.yml@')) }}
+    if: ${{ github.run_attempt == 1 && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.SCHEMAS_CI_LINUX_LANE == 'auto' && (contains(github.workflow_ref, '/.github/workflows/rust-ci.yml@') || contains(github.workflow_ref, '/.github/workflows/candidate-ci.yml@')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -198,27 +215,53 @@ jobs:
     # reviewer can tell an intended gap from an oversight.
     #
     # `route` (above) decides where this job runs. `!cancelled()` is
-    # load-bearing: on a pull_request `route` is SKIPPED, and a job that needs
-    # a skipped job is skipped too, which would turn the required `rust-ci`
-    # context into `skipped` (= passing to coord) on every PR.
+    # load-bearing: on a fork pull_request, a re-run or a non-`auto` lane
+    # `route` is SKIPPED, and a job that needs a skipped job is skipped too,
+    # which would turn the required `rust-ci` context into `skipped`
+    # (= passing to coord).
     needs: route
     if: ${{ !cancelled() }}
-    # The pool, on a FIRST attempt of a run that is not a pull_request and
+    # The pool, on a FIRST attempt of a run that is not a fork pull_request and
     # whose caller is this file or candidate-ci.yml (the allow-list in
     # `route`'s `if:`), when the lane is forced `self-hosted` or `route` said
     # so under `auto` (its `labels` output). Everything else is the hosted
-    # floor: a pull_request, any re-run, publish-rust.yml, the `hosted`/unset
+    # floor: a fork pull_request, any re-run, publish-rust.yml, the `hosted`/unset
     # lane, and a route job that produced nothing. The check name stays
     # `rust-ci` (`rust-ci / rust-ci` under candidate-ci.yml): it is the job
     # id, not the pool, and it is a required context. The pool label set is
     # spelled twice (here and in `route`'s --self-hosted-labels); change both
     # together.
     # coord-pools: [self-hosted, Linux, X64, ram-16g] | [ubuntu-latest]
-    runs-on: ${{ fromJSON((github.run_attempt == 1 && github.event_name != 'pull_request' && vars.SCHEMAS_CI_LINUX_LANE == 'self-hosted' && (contains(github.workflow_ref, '/.github/workflows/rust-ci.yml@') || contains(github.workflow_ref, '/.github/workflows/candidate-ci.yml@')) && '["self-hosted","Linux","X64","ram-16g"]') || (github.run_attempt == 1 && needs.route.outputs.labels) || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.run_attempt == 1 && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.SCHEMAS_CI_LINUX_LANE == 'self-hosted' && (contains(github.workflow_ref, '/.github/workflows/rust-ci.yml@') || contains(github.workflow_ref, '/.github/workflows/candidate-ci.yml@')) && '["self-hosted","Linux","X64","ram-16g"]') || (github.run_attempt == 1 && needs.route.outputs.labels) || '["ubuntu-latest"]') }}
     # A backstop for a hang: hosted runs take 3-7 min and a warm pool run about
     # 4, and on a four-registration pool one stuck job would otherwise hold a
     # quarter of it for the 360-min default.
+    #
+    # It must also contain every step bound below it, or a step that runs to
+    # its own bound expires as a job timeout, which GitHub concludes
+    # `cancelled`. The steps after `cargo test` that carry one sum to 1 min
+    # (the extractor sentinel) since the provisioning env e2e moved to its own
+    # job (`provisioning-env-e2e-linux`, 2026-11-11). The adopting author read
+    # the job at 4.25-6.30 min hosted over 9 runs and 3.92 on the pool over 1
+    # (2026-11-03..06; run ids not kept), which leaves room for a cold cache.
+    # Re-measure before tightening this cap.
     timeout-minutes: 30
+    # A newer push to a PR supersedes that PR's in-flight `rust-ci`. Same-repo
+    # PR runs take a self-hosted pool slot, so without this a superseded head
+    # holds its slot until it finishes, and under SCHEMAS_CI_LINUX_LANE=
+    # self-hosted (no hosted overflow) merge candidates queue behind those dead
+    # runs. Job-level, not workflow-level, because this file is also a
+    # workflow_call callee. Scoped to a FIRST-ATTEMPT pull_request run ON
+    # PURPOSE: every other run (push, dispatch, both workflow_call callers,
+    # whose event is the caller's, and any re-run) gets a group unique to that
+    # run and attempt, so nothing outside a PR is ever cancelled or serialized,
+    # and re-running a superseded head can never cancel the current head's
+    # rust-ci (the newest group member always wins). Do not add a caller that
+    # is triggered by pull_request: it would share rust-ci-pr-<n> with this
+    # file's own PR run and the two would cancel each other.
+    concurrency:
+      group: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 && format('rust-ci-pr-{0}', github.event.pull_request.number) || format('rust-ci-run-{0}-{1}', github.run_id, github.run_attempt) }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
     steps:
       # persist-credentials: false because no later step needs git auth, and
       # on the pool .git/config outlives the job in a home every registration
@@ -240,8 +283,8 @@ jobs:
       #      falls back to (it reads 1.95.0 on nawa), and an in-place `stable`
       #      update could swap the compiler under a concurrent job. One
       #      registration runs one job at a time, so a RUSTUP_HOME per
-      #      registration has neither problem. It downloads `stable` once per
-      #      registration and per release.
+      #      registration has neither problem. It downloads the pinned toolchain
+      #      (rust-toolchain.toml) once per registration and per pin bump.
       #   3. A memory-derived compile cap. cargo's default parallelism is nproc
       #      (128 on nawa), a memory spike no unit cap survives.
       #      CARGO_BUILD_JOBS is the smallest of MemTotal and every cgroup
@@ -318,8 +361,10 @@ jobs:
           grep -qx '/target' "$exclude" 2>/dev/null || echo '/target' >> "$exclude"
           echo "target -> $cache ($((used_kb / 1048576)) GiB already built); RUSTUP_HOME -> $state/rustup"
 
-      - uses: dtolnay/rust-toolchain@stable
+      # rust-toolchain.toml pins this; keep every `toolchain:` line in step.
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: "1.95.0"
           components: clippy, rustfmt
 
       # Hosted only. A self-hosted job builds in its registration's persistent
@@ -357,7 +402,7 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: cargo clippy
-        run: cargo clippy --workspace --all-targets --features qontinui-ci-exec/import,qontinui-types/host-probe -- -D warnings
+        run: cargo clippy --workspace --all-targets --features qontinui-ci-exec/import,qontinui-types/host-probe,qontinui-types/measurement-decl -- -D warnings
 
       # The library as its consumers (runner, coord) build it: WITHOUT the
       # `import` feature, so dead code behind the feature gate is caught.
@@ -365,7 +410,7 @@ jobs:
         run: cargo clippy -p qontinui-ci-exec --all-targets -- -D warnings
 
       - name: cargo build
-        run: cargo build --workspace --all-targets --features qontinui-ci-exec/import,qontinui-types/host-probe
+        run: cargo build --workspace --all-targets --features qontinui-ci-exec/import,qontinui-types/host-probe,qontinui-types/measurement-decl
 
       # The vacuity parser below is a COPY. Its source of record is
       # qontinui-claude-config/scripts/lib/cargo-vacuity.sh, which this runner
@@ -398,9 +443,11 @@ jobs:
           # non-default feature (library consumers do not pull in libyaml).
           # qontinui-types/host-probe: `host_sizing::probe` and its test sit
           # behind that non-default feature (it pulls in sysinfo).
+          # qontinui-types/measurement-decl: `measurement_decl` and its tests
+          # sit behind that non-default feature (it pulls in toml).
           # The output goes to $RUNNER_TEMP, which the runner empties per job
           # on either lane; a self-hosted registration keeps /tmp between jobs.
-          cargo test --workspace --features qontinui-ci-exec/import,qontinui-types/host-probe 2>&1 | tee "$RUNNER_TEMP/cargo-test.out"
+          cargo test --workspace --features qontinui-ci-exec/import,qontinui-types/host-probe,qontinui-types/measurement-decl 2>&1 | tee "$RUNNER_TEMP/cargo-test.out"
           SUBRC=${PIPESTATUS[0]}
           set -e
 
@@ -479,6 +526,58 @@ jobs:
           fi
           exit "${SUBRC}"
 
+      - name: ci-exec's Unix extractor tests ran on this leg
+        # The three tests below are the regression tests for the node-tree
+        # extractor's arbitrary-write bug. Their `#[cfg(unix)]` arms are the
+        # ones that discriminate, and they are the arms a Linux CI-node host
+        # runs. This is the one Linux job that runs ci-exec's lib tests on
+        # every run, the merge-candidate runs included (the
+        # provisioning-env-e2e-linux job runs them too, but skips merge-candidate
+        # refs), so a rename, a filter or a cfg that drops one would leave
+        # `cargo test` green while the arm ran nowhere it is checked. The
+        # step reads the log the step above wrote (no cargo) and fails unless each one printed `... ok` inside the
+        # ci-exec lib test binary's own section of it. Plan
+        # 2026-11-06-ci-node-provisioning-children-inherit-only-an-allowlisted-environment,
+        # Phase 4.
+        #
+        # NOT mirrored in .qontinui/ci.toml: it reads a log file that only the
+        # Actions step above writes.
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          OUT="$RUNNER_TEMP/cargo-test.out"
+          SECTION="$RUNNER_TEMP/ci-exec-lib-tests.out"
+          if [ ! -s "$OUT" ]; then
+            echo "::error::$OUT is missing or empty, so whether ci-exec's Unix extractor tests ran is UNKNOWN, not a pass."
+            exit 1
+          fi
+          # The lib test binary's section runs from its `Running unittests
+          # src/lib.rs (...qontinui_ci_exec-<hash>)` line to the next `Running`
+          # or `Doc-tests` line. Colour codes go first: dtolnay/rust-toolchain
+          # exports CARGO_TERM_COLOR=always.
+          awk '
+            { gsub(/\033\[[0-9;]*[a-zA-Z]/, "") }
+            /^[[:space:]]*(Running|Doc-tests)[[:space:]]/ {
+              inside = ($0 ~ /Running unittests src\/lib\.rs \([^)]*\/qontinui_ci_exec-[0-9a-f]+\)/)
+              next
+            }
+            inside { sub(/[[:space:]]+$/, ""); print }
+          ' "$OUT" > "$SECTION"
+          MISSING=0
+          for TEST in \
+            tools::tests::two_link_chain_cannot_escape_the_extraction_root \
+            tools::tests::no_symlink_is_ever_created_under_the_destination \
+            tools::tests::a_contained_link_chain_materialises
+          do
+            if grep -Fqx "test $TEST ... ok" "$SECTION"; then
+              echo "ran: test $TEST ... ok"
+            else
+              echo "::error::ci-exec's $TEST did not print '... ok' in this leg's cargo test output. No other Linux job checks that its #[cfg(unix)] arm ran; dropping it has to be a decision, not an accident."
+              MISSING=1
+            fi
+          done
+          exit "$MISSING"
+
       - name: fleet-nouns.toml patterns agree across Rust, Python and JS
         # fleet-nouns.toml promises one meaning per pattern under Rust `regex`,
         # Python `re` and JS `new RegExp(p)`, because its consumer lints are
@@ -496,6 +595,204 @@ jobs:
             hit_matrix_for_the_cross_engine_check
           python3 .github/scripts/fleet-nouns-portability.py "$RUNNER_TEMP/fleet-nouns-rust.json"
 
+  provisioning-env-e2e-linux:
+    # ── Provisioning env e2e, Linux leg (ci-exec-windows is the other) ──────
+    #
+    # The hermetic proof that a CI-node provisioning child (an installer, or
+    # the `--version` run that verifies an installed tool) sees only the
+    # allowlisted environment, never the host's credentials. The test
+    # provisions a probe distribution through the real `tools::provision`
+    # and asserts on the names its verify child recorded. Plan
+    # 2026-11-06-ci-node-provisioning-children-inherit-only-an-allowlisted-environment,
+    # Phase 3.
+    #
+    # ITS OWN JOB, PINNED HOSTED (2026-11-11). It used to be three steps at
+    # the end of `rust-ci` gated on `runner.environment == 'github-hosted'`,
+    # on the premise that every pull request takes the hosted floor. Same-repo
+    # pull requests now route to the self-hosted pool like pushes (see
+    # `route`), so under that gate the e2e would silently stop running on
+    # PRs, and under a forced `self-hosted` lane on every first attempt. It
+    # stays on `ubuntu-latest` until a pool run is measured capable (the
+    # plan's Phase 1.3): setup-python and setup-node change PATH,
+    # LD_LIBRARY_PATH and PKG_CONFIG_PATH, which a persistent shared host must
+    # not inherit. This repo is public, so the hosted minutes are free.
+    #
+    # NOT mirrored in .qontinui/ci.toml: the test needs a host Python 3 with
+    # `venv`, which the CI-node lane never installs (`no_python_refusal` in
+    # ci-exec/src/tools.rs), plus the setup-python and setup-node actions.
+    #
+    # SKIPPED ON MERGE-CANDIDATE REFS. Candidate CI is what the self-hosted
+    # routing exists to keep off the shared hosted queue, so this job does not
+    # add a hosted slot there. It does not take coord's land wait off the
+    # hosted queue on its own: ci-exec-windows (windows-latest) still runs on
+    # every candidate. The PR's own run is where this proof is made; a merge
+    # candidate carries the same tree rebased.
+    # Under candidate-ci.yml (workflow_call) `github.ref` is the caller's, so
+    # the candidate ref is what this reads.
+    if: ${{ !startsWith(github.ref, 'refs/heads/merge-candidate') }}
+    runs-on: ubuntu-latest
+    # Build and test of one crate (hosted, cached) plus the steps' own bounds
+    # (setup-python 3, setup-node 3, the e2e 5).
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      # rust-toolchain.toml pins this; keep every `toolchain:` line in step.
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95.0"
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: cargo test -p qontinui-ci-exec --features import
+        # Teed to a file so the e2e below runs the lib test binary this step
+        # built instead of invoking cargo again. bash runs with
+        # `-eo pipefail`, so cargo's own status still decides the step.
+        shell: bash
+        run: cargo test --locked -p qontinui-ci-exec --features import 2>&1 | tee "$RUNNER_TEMP/cargo-test.out"
+
+      # These come AFTER every cargo step, because both setup actions change
+      # what later steps resolve (setup-python also exports LD_LIBRARY_PATH and
+      # PKG_CONFIG_PATH on Linux).
+      - uses: actions/setup-python@v5
+        timeout-minutes: 3
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v5
+        timeout-minutes: 3
+        with:
+          node-version: "22"
+
+      - name: Provisioning env e2e
+        timeout-minutes: 5
+        shell: bash
+        env:
+          # The two canaries. The test fails unless both are in its own
+          # environment, and fails if either reaches the verify child. The
+          # proxy is a closed loopback port, harmless under the probe's
+          # `--no-index`.
+          HTTPS_PROXY: http://127.0.0.1:9
+          QONTINUI_E2E_CANARY_PASSWORD: canary-not-a-credential
+        run: |
+          # NO CARGO HERE. setup-python changed PATH, LD_LIBRARY_PATH and
+          # PKG_CONFIG_PATH, and the dependency graph carries cc/cmake/
+          # pkg-config build scripts, so a second cargo invocation could
+          # rebuild inside this job's cap. Run the ci-exec lib test binary the
+          # `cargo test` step above built, recovered from its log by the script
+          # both legs share.
+          BIN=$(awk -f .github/scripts/ci-exec-lib-test-binary.awk "$RUNNER_TEMP/cargo-test.out")
+          if [ -z "$BIN" ] || [ ! -x "$BIN" ]; then
+            echo "::error::found no runnable ci-exec lib test binary in $RUNNER_TEMP/cargo-test.out, so the e2e did not run. That is UNKNOWN, not a pass."
+            exit 1
+          fi
+          BIN="$(cd "$(dirname "$BIN")" && pwd)/$(basename "$BIN")"
+          # cargo runs a unit-test binary from its package directory, and so
+          # does this step. `--show-output` prints the names the verify child
+          # saw (names only, never values): that line is the measurement.
+          cd ci-exec
+          "$BIN" --ignored --exact --show-output \
+            child_env::tests::provisioning_children_see_only_allowlisted_names \
+            2>&1 | tee "$RUNNER_TEMP/provisioning-env-e2e.out"
+          # `--exact` on a renamed test matches nothing, and libtest exits 0 on
+          # `0 passed`, so the one pass has to show.
+          if ! grep -q 'test result: ok\. 1 passed' "$RUNNER_TEMP/provisioning-env-e2e.out"; then
+            echo "::error::the provisioning env e2e did not report exactly one passing test. A renamed test runs nothing; that is UNKNOWN, not a pass."
+            exit 1
+          fi
+
+  ledger-envelope-engines:
+    # ── The ledger envelope schema under ajv and python-jsonschema ──────────
+    #
+    # rust/src/ledger.rs tells non-Rust writers to validate against the
+    # COMMITTED schema (rust/tests/fixtures/ledger_envelope.v<N>.schema.json)
+    # while Rust writers call `validate`. ledger_envelope_golden.rs proves the
+    # two agree under the Rust `jsonschema` crate only; this job proves it
+    # under the two validators those writers actually run. The Rust test writes
+    # the corpus with its Rust verdicts, and the checker runs every case
+    # through python-jsonschema (FormatChecker, rfc3339-validator loaded) and
+    # ajv (the JS writer's recipe in ledger.rs's module docs), formats on and
+    # off, and fails on any disagreement. Plan
+    # 2026-11-24-ledger-envelope-schema-agreement-under-ajv-and-python-jsonschema.
+    #
+    # ITS OWN JOB, PINNED HOSTED, for provisioning-env-e2e-linux's reason:
+    # `rust-ci` may run on the self-hosted pool, and setup-python /
+    # setup-node change PATH, LD_LIBRARY_PATH and PKG_CONFIG_PATH, which a
+    # persistent shared host must not inherit. This repo is public, so the
+    # hosted minutes are free. Skipped on merge-candidate refs for the same
+    # reason as that job: the PR's own run is where this proof is made.
+    #
+    # NOT mirrored in .qontinui/ci.toml (gap 13 there).
+    if: ${{ !startsWith(github.ref, 'refs/heads/merge-candidate') }}
+    runs-on: ubuntu-latest
+    # Build and test of one crate's test target (hosted, cached) plus the
+    # steps' own bounds (setup-python 3, setup-node 3, the engines 5).
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      # rust-toolchain.toml pins this; keep every `toolchain:` line in step.
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95.0"
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Write the ledger envelope agreement corpus
+        # The corpus goes to $RUNNER_TEMP, emptied per job, so a test that
+        # stopped writing it cannot leave an older corpus for the check. A
+        # renamed test filters to zero and libtest exits 0 on `0 passed`, so
+        # the one pass AND the file have to show.
+        shell: bash
+        run: |
+          rm -f "$RUNNER_TEMP/ledger-envelope-corpus.json"
+          LEDGER_ENVELOPE_CORPUS_OUT="$RUNNER_TEMP/ledger-envelope-corpus.json" \
+            cargo test --locked -p qontinui-types --test ledger_envelope_golden \
+            agreement_corpus_for_the_cross_engine_check 2>&1 | tee "$RUNNER_TEMP/ledger-corpus.out"
+          if ! grep -q 'test result: ok\. 1 passed' "$RUNNER_TEMP/ledger-corpus.out"; then
+            echo "::error::the corpus writer did not report exactly one passing test. A renamed test runs nothing; that is UNKNOWN, not a pass."
+            exit 1
+          fi
+          if [ ! -s "$RUNNER_TEMP/ledger-envelope-corpus.json" ]; then
+            echo "::error::the corpus writer passed but wrote no corpus to $RUNNER_TEMP/ledger-envelope-corpus.json; the engines would check nothing."
+            exit 1
+          fi
+
+      # These come AFTER every cargo step, because both setup actions change
+      # what later steps resolve (setup-python also exports LD_LIBRARY_PATH and
+      # PKG_CONFIG_PATH on Linux).
+      - uses: actions/setup-python@v5
+        timeout-minutes: 3
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v5
+        timeout-minutes: 3
+        with:
+          node-version: "22"
+
+      - name: Ledger envelope schema agrees with validate under ajv and python-jsonschema
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          # NO CARGO HERE (see the setup actions above). Dependencies are the
+          # committed lockfiles, installed outside the checkout: integrity
+          # hashes and --require-hashes refuse a re-published artifact, and
+          # --ignore-scripts runs no install hook.
+          LOCKS=.github/scripts/ledger-envelope-engines
+          mkdir -p "$RUNNER_TEMP/ledger-js"
+          cp "$LOCKS/package.json" "$LOCKS/package-lock.json" "$RUNNER_TEMP/ledger-js/"
+          (cd "$RUNNER_TEMP/ledger-js" && npm ci --ignore-scripts --no-audit --no-fund)
+          python -m venv "$RUNNER_TEMP/ledger-py"
+          "$RUNNER_TEMP/ledger-py/bin/python" -m pip install --quiet --require-hashes -r "$LOCKS/requirements.txt"
+          NODE_PATH="$RUNNER_TEMP/ledger-js/node_modules" \
+            "$RUNNER_TEMP/ledger-py/bin/python" .github/scripts/ledger-envelope-engines.py \
+            "$RUNNER_TEMP/ledger-envelope-corpus.json"
+
   ci-exec-windows:
     # The CI executor (ci-exec) runs on Windows CI nodes too — the runner's
     # desktop lane is mostly Windows — and its tests carry Windows-only arms
@@ -505,14 +802,67 @@ jobs:
     #
     # NOT mirrored in .qontinui/ci.toml: that manifest is v1, whose one job
     # runs on any OS, so it cannot pin a Windows leg. A v2 `os = "windows"`
-    # job can, once this repo's manifest moves to v2.
+    # job can, once this repo's manifest moves to v2. The provisioning env e2e
+    # below is not mirrored for that reason and for provisioning-env-e2e-linux's.
     runs-on: windows-latest
+    # A hung cargo would otherwise run to the 360-min default. The new steps
+    # below carry their own bounds (setup-python 3, setup-node 3, the e2e 5);
+    # this cap contains them plus the build and test run.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
 
-      - uses: dtolnay/rust-toolchain@stable
+      # rust-toolchain.toml pins this; keep every `toolchain:` line in step.
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95.0"
 
       - uses: Swatinem/rust-cache@v2
 
       - name: cargo test -p qontinui-ci-exec --features import
-        run: cargo test --locked -p qontinui-ci-exec --features import
+        # Teed to a file so the provisioning env e2e below runs the lib test
+        # binary this step built instead of invoking cargo again. bash runs
+        # with `-eo pipefail`, so cargo's own status still decides the step.
+        shell: bash
+        run: cargo test --locked -p qontinui-ci-exec --features import 2>&1 | tee "$(cygpath -u "$RUNNER_TEMP")/cargo-test.out"
+
+      # The provisioning env e2e's Windows leg; provisioning-env-e2e-linux says
+      # what it proves. Windows is where the allowlist has the most to get right
+      # (SystemRoot, APPDATA, LOCALAPPDATA, ComSpec, PATHEXT, compared
+      # case-insensitively), and the leg has no pool, so it always runs.
+      - uses: actions/setup-python@v5
+        timeout-minutes: 3
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v5
+        timeout-minutes: 3
+        with:
+          node-version: "22"
+
+      - name: Provisioning env e2e
+        timeout-minutes: 5
+        shell: bash
+        env:
+          HTTPS_PROXY: http://127.0.0.1:9
+          QONTINUI_E2E_CANARY_PASSWORD: canary-not-a-credential
+        run: |
+          # NO CARGO HERE, as in provisioning-env-e2e-linux: run the binary the
+          # step above built.
+          # Its log spells the path with backslashes, which the shared script
+          # turns around.
+          TMP_DIR="$(cygpath -u "$RUNNER_TEMP")"
+          BIN=$(awk -f .github/scripts/ci-exec-lib-test-binary.awk "$TMP_DIR/cargo-test.out")
+          if [ -z "$BIN" ] || [ ! -f "$BIN" ]; then
+            echo "::error::found no ci-exec lib test binary in $TMP_DIR/cargo-test.out, so the e2e did not run. That is UNKNOWN, not a pass."
+            exit 1
+          fi
+          BIN="$(cd "$(dirname "$BIN")" && pwd)/$(basename "$BIN")"
+          cd ci-exec
+          "$BIN" --ignored --exact --show-output \
+            child_env::tests::provisioning_children_see_only_allowlisted_names \
+            2>&1 | tee "$TMP_DIR/provisioning-env-e2e.out"
+          if ! grep -q 'test result: ok\. 1 passed' "$TMP_DIR/provisioning-env-e2e.out"; then
+            echo "::error::the provisioning env e2e did not report exactly one passing test. A renamed test runs nothing; that is UNKNOWN, not a pass."
+            exit 1
+          fi
