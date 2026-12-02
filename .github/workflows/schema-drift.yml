@@ -203,6 +203,15 @@ on:
       # so this push trigger is the ONLY post-merge measurement there is.
       - "ts/src/generated/**"
       - "src/qontinui_schemas/generated/**"
+      # THE DECLARED WAITS and the code that reads them (plan
+      # 2026-10-13-schemas-check-drift-red-while-bindings-await-runner-registration).
+      # A land that only adds or removes a pending-registration row, or changes
+      # how arm 2 reads it, changes main's verdict, so it must produce a push
+      # run. Without these, such a land starts no run and coord keeps scoring
+      # main from the previous (possibly red) push baseline.
+      - "codegen/pending-registration.toml"
+      - "scripts/check-generated-drift.sh"
+      - "scripts/pending_registration.py"
   pull_request:
     branches: [main]
     # No path filter on the PR trigger so the `check-drift` required-check
@@ -553,8 +562,12 @@ jobs:
             libatspi2.0-dev \
             at-spi2-core
 
+      # Builds the RUNNER checkout, so qontinui-runner's own
+      # rust-toolchain.toml governs; this tracks that pin (and ours).
       - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95.0"
 
       - name: Set up Node.js
         uses: actions/setup-node@v5
@@ -626,9 +639,17 @@ jobs:
       # $PROJECT_ROOT = qontinui-runner/src-tauri/. Force cargo to write to
       # the script-expected per-package target dir so the bash redirection
       # on script line 73 finds an existing target/ parent.
+      #
+      # GITHUB_TOKEN authenticates the runner crate's `postgresql_embedded`
+      # (bundled) build script, which enumerates theseus-rs/postgresql-binaries
+      # releases on api.github.com at compile time. Unauthenticated, that is
+      # 60 req/hr keyed on the shared GitHub-hosted runner IP and fails the
+      # build with an intermittent 403 (main ee717e3b, 2026-11-15). Same fix as
+      # qontinui-runner ci.yml (plan 2026-07-04-runner-ci-postgresql-embedded-403-fix).
       - name: Regenerate types
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/qontinui-runner/src-tauri/target
+          GITHUB_TOKEN: ${{ github.token }}
         run: bash "$GENERATE_TYPES_SH"
 
       # Uploaded on failed runs too, so a red drift check hands the developer
@@ -673,6 +694,35 @@ jobs:
       # vacuously green from then until the change that added this script. So
       # the script also asserts the baseline exists (arm 0) and looks for
       # untracked regenerated output (arm 1), not just a diff (arm 2).
+      #
+      # The env below feeds arm 2's declared waits
+      # (codegen/pending-registration.toml, scripts/pending_registration.py).
+      # PASS-THROUGHS ONLY — the job's permissions stay `contents: read` +
+      # `pull-requests: read`:
+      #   * GITHUB_TOKEN — the module reads a qontinui-runner PR's state and
+      #     its schema_export.rs at head. It reads with this token ONLY; with no
+      #     token every entry is INERT and nothing is absorbed (an
+      #     unauthenticated read would share the 60/h anonymous limit).
+      #   * SIBLING_SOURCE — which runner tree regenerated: `none` (default
+      #     branch) is the only source that may call a produced type STALE,
+      #     and a TRAILING form switches on `require` mode.
+      #   * SIBLING_SHA — the declared runner PR's head; `require` resolves it
+      #     to the PR number every new row must name.
+      #   * PR_HEAD_SHA / PR_CREATED_AT — `require` mode's inputs; empty on push.
+      #     `require` diffs from the checked-out merge commit's FIRST parent
+      #     (the base tip this PR is merged into), and PR_HEAD_SHA must be its
+      #     second parent. Deliberately NOT pull_request.base.sha: that is the
+      #     base as of the PR's last sync, and diffing from it counted bindings
+      #     main added since as this PR's own (schemas#223, 2026-10-13).
+      #   * PR_NUMBER — `require` checks each new row's `schemas_pr` names this
+      #     PR, and fills the number into the rows it prints. Empty on push.
       - name: Check for drift
         working-directory: qontinui-schemas
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SIBLING_SOURCE: ${{ steps.sibling.outputs.source }}
+          SIBLING_SHA: ${{ steps.sibling.outputs.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_CREATED_AT: ${{ github.event.pull_request.created_at }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: bash scripts/check-generated-drift.sh --verify

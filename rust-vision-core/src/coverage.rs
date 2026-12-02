@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 //! How much of a snapshot is actually MEASURABLE.
 //!
 //! An analyzer that returns no findings is saying one of two completely
@@ -181,12 +182,15 @@ mod tests {
         let snap = ElementSnapshot {
             elements: vec![
                 Element {
-                    bbox: Some(Region {
-                        x: 0,
-                        y: 0,
-                        w: 10,
-                        h: 10,
-                    }),
+                    bbox: Some(
+                        Region {
+                            x: 0,
+                            y: 0,
+                            w: 10,
+                            h: 10,
+                        }
+                        .into(),
+                    ),
                     text: Some("Save".into()),
                     interactable: true,
                     z_index: Some(3),

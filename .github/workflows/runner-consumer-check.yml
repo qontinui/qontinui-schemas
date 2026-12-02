@@ -57,8 +57,13 @@ name: runner-consumer-check
 #    (schemas first, adaptation immediately after), and coord's
 #    dep_graph.rs `parse_label_to_edge` already orders by it — this gate
 #    adds no new mechanism, it only makes the declaration REQUIRED.
-# 3. This workflow re-runs on the `labeled` event and goes green once the
-#    declared PR compiles against this PR's schemas.
+# 3. Applying the label re-fires this workflow (`labeled`). That run goes
+#    green only if the declared PR is ALREADY green on every required check
+#    of its repo's `main` AND compiles against this PR's schemas. While its
+#    CI is pending or red the run goes red with `declared-pr-checks-pending`
+#    / `declared-pr-checks-red`, and NOTHING re-fires it when the declared PR
+#    turns green: after it does, `gh run rerun <run> --failed` (or remove and
+#    re-apply the label).
 #
 # NOTE the label alone does not make the consumer PR's OWN CI green: the
 # runner resolves its schemas sibling by BRANCH NAME
@@ -110,6 +115,70 @@ on:
     # must re-red the PR, or the gate can be satisfied and then quietly
     # un-satisfied.
     types: [opened, synchronize, reopened, labeled, unlabeled]
+  # PUSH TO MAIN — a verdict for schemas `main` itself, not for a PR.
+  #
+  # Two readers need it, and before this trigger both read nothing:
+  #   1. A red main must be VISIBLE as a consumer break. Without a push run
+  #      this workflow wrote no `main` baseline, so a schemas `main` that no
+  #      longer compiled consumer `main` surfaced only through check-drift.
+  #      Now it is this workflow's own red on `main`, which coord counts in
+  #      `main_ci_status` (`coord.ci_baselines` is fed ONLY by push runs).
+  #   2. coord's stale-base arm (c) — landed as qontinui-coord#3557
+  #      (`82116a21a` + `01953b9e1`, deployed in `28e9e789676d`), plan
+  #      2026-10-30-a-red-pr-whose-failing-checks-are-green-at-main-tip-is-
+  #      never-freshened (SHIPPED 2026-11-04) — freshens a red PR ONCE when
+  #      every failing check is green on the default branch's most recent
+  #      PUSH run of the same name.
+  #      qontinui-schemas#235/#240/#257 were red on exactly `consumer-check
+  #      (qontinui-runner, …)` and `consumer-gate`, which had no push run on
+  #      `main` at all, so the arm could never see them green there.
+  #
+  # NO `paths:` FILTER here either, for a reason of its own: this gate's
+  # input is OUTSIDE this repo. Consumer `main` moves independently, so every
+  # push to schemas `main` is a fresh measurement of "does consumer main
+  # compile against schemas main", whatever files the push touched. And on
+  # push the in-job `gate` step below NEVER takes its cheap exit: a green
+  # posted without compiling would be a vacuous green ON MAIN, which coord
+  # reads as evidence.
+  #
+  # Costs, accepted and stated so nobody rediscovers them:
+  #   - One full consumer compile per push to `main`.
+  #   - This is now a `main` baseline, and `consumer-gate` is a REQUIRED
+  #     context, so a consumer `main` that fails against schemas `main` makes
+  #     coord read schemas `main` as RED — including a consumer break that is
+  #     not schemas' fault.
+  #   - A SANCTIONED break reads red too. When a schemas PR lands with a
+  #     declared adaptation (leg 2 green), coord lands that adaptation AFTER
+  #     it, so this push run compiles consumer `main` before the adaptation is
+  #     there and fails. Leg 2 cannot run on a push — there is no PR to read a
+  #     declaration from — so schemas `main` stays red from the land until a
+  #     later PUSH verdict compiles. Coord now produces that verdict itself:
+  #     when the adaptation (D) declared with `coord:upstream-of=<consumer>#<n>`
+  #     ON THE SCHEMAS PR lands (coord-recorded) after this run's latest attempt
+  #     started, and this run is a genuine failure whose head_sha is that
+  #     schemas PR's land sha or a later schemas land's, coord's red-main
+  #     self-heal re-runs this run's failed jobs once (a re-run keeps
+  #     `event: push`, and re-reads consumer `main` live, so it now compiles
+  #     against D). It is latched per landed D in the red_main alert's
+  #     `detail.adaptation_reruns.<workflow>` (at most 3 per episode and
+  #     workflow), rides `auto_fix_red_main` (default ON) rather than the flaky
+  #     arm, and fires only for workflows listed in
+  #     `.qontinui/cross-repo-gates.toml` at this run's head sha. The edge lives
+  #     as long as the schemas PR's `coord:upstream-of` label: removing it from
+  #     a merged PR disables the re-run. A `coord:downstream-of` declaration on
+  #     the consumer PR ALONE does NOT buy it, and neither does an undeclared
+  #     break, an adaptation landing more than ~7 days after the schemas PR, or
+  #     this run being red for an unrelated reason. It fails closed while coord
+  #     cannot read the declaration file or this run's start time. For those,
+  #     `gh run rerun <this run> --failed` AFTER the cause is fixed stays the
+  #     remedy, or the next land
+  #     through coord's main-red waiver lane. A `workflow_dispatch` does NOT
+  #     clear it: coord never writes or prunes a baseline from a non-push run.
+  #     (Plan 2026-11-02-a-sequenced-cross-repo-break-leaves-the-upstream-main-
+  #     red-until-a-human-reruns-it; coord
+  #     crates/coord/src/stuck_pr_watcher/adaptation_rerun.rs.)
+  push:
+    branches: [main]
   workflow_dispatch:
 
 # Only a NEW HEAD SHA (`synchronize`) cancels a run in flight. A label event
@@ -133,7 +202,16 @@ on:
 # the same head. That red is honest, not manufactured, and it is short-lived.
 # `synchronize` still cancels: the superseded run's
 # contexts land on a SHA that is no longer the head. `workflow_dispatch` has no
-# `action`, so it never cancels either.
+# `action`, so it never cancels either — and neither does `push`, whose group is
+# `runner-consumer-check-refs/heads/main`, shared with no PR (a PR's
+# `github.ref` is `refs/pull/<n>/merge`) but shared with a `workflow_dispatch`
+# on `main`: a queued dispatch can replace a queued push run, which then ends
+# `cancelled` (coord skips a cancelled run, so the baseline is not harmed, but
+# the newest push verdict can then be an older sha's). Pushes to main QUEUE rather than cancel,
+# so each run that starts finishes and leaves a real verdict on its sha: a
+# cancelled run is NO VERDICT, and on `main` that would be a baseline that says
+# nothing. A burst of pushes still collapses to one pending run, so the newest
+# main sha is always measured.
 # Plan: 2026-09-13-schemas-major-release-wedges-consumers, Phase 1.
 concurrency:
   group: runner-consumer-check-${{ github.ref }}
@@ -187,7 +265,7 @@ jobs:
             needs_dist_stub: "false"
             heavy: "false"
     steps:
-      - name: Checkout qontinui-schemas (PR head)
+      - name: Checkout qontinui-schemas (PR head, or the pushed sha)
         uses: actions/checkout@v5
         with:
           path: qontinui-schemas
@@ -230,6 +308,14 @@ jobs:
               if printf '%s\n' "$changed" | grep -qE '^(rust/|rust-vision-core/|code-graph/|rust-runner-client/|Cargo\.toml$|Cargo\.lock$|\.github/workflows/runner-consumer-check\.yml$)'; then
                 run_gate=true
               fi
+              ;;
+            push)
+              # A push to main ALWAYS runs fully — no path predicate. This
+              # verdict is read as "green/red on main" (coord's main baseline
+              # and stale-base arm (c)), and the gate's input is consumer
+              # `main`, which moves without any schemas path changing. A
+              # cheap exit here would be a vacuous green on main.
+              run_gate=true
               ;;
             *)
               # workflow_dispatch is an explicit ask — always run fully.
@@ -341,6 +427,18 @@ jobs:
       # continue-on-error at the STEP level: leg 1 failing is the whole
       # point of leg 2, so the job must survive it and keep going. The
       # job's verdict is computed explicitly at the end.
+      #
+      # GITHUB_TOKEN authenticates the runner crate's `postgresql_embedded`
+      # (bundled) build script, which lists theseus-rs/postgresql-binaries
+      # releases on api.github.com whenever it runs. A `cargo check` runs it
+      # too, on every Rust-cache miss or `postgresql_embedded` bump.
+      # Unauthenticated, that call is rate-limited per shared hosted-runner
+      # IP, and its 403 fails this leg. The verdict would then report the
+      # failure as "runner main does NOT compile against PR schemas", a
+      # breaking-change red the schemas PR did not cause. This is the same
+      # fix schema-drift.yml's Regenerate types step carries (#332) and
+      # qontinui-runner ci.yml carries (plan
+      # 2026-07-04-runner-ci-postgresql-embedded-403-fix). Leg 2 sets it too.
       - name: "Leg 1: cargo check ${{ matrix.consumer }} main against PR schemas"
         id: leg1
         if: steps.gate.outputs.run_gate == 'true'
@@ -348,6 +446,7 @@ jobs:
         working-directory: ${{ matrix.workdir }}
         env:
           CARGO_BUILD_JOBS: "1"
+          GITHUB_TOKEN: ${{ github.token }}
         run: cargo check --workspace --all-targets
 
       # ----------------------------------------------------------------
@@ -377,7 +476,7 @@ jobs:
           set -euo pipefail
 
           if [ -z "${PR_NUMBER:-}" ]; then
-            echo "No PR number (workflow_dispatch run) — leg 2 cannot resolve a declaration."
+            echo "No PR number (${{ github.event_name }} run) — leg 2 cannot resolve a declaration."
             echo "found=false" >> "$GITHUB_OUTPUT"
             echo "reason=not-a-pull-request" >> "$GITHUB_OUTPUT"
             exit 0
@@ -682,6 +781,7 @@ jobs:
               echo "Declared adaptation ${CONSUMER_REPO}#${target} @ ${sha} is RED on required context(s): ${red_list}"
               echo "found=false" >> "$GITHUB_OUTPUT"
               echo "number=$target" >> "$GITHUB_OUTPUT"
+              echo "sha=$sha" >> "$GITHUB_OUTPUT"
               echo "red_contexts=$red_list" >> "$GITHUB_OUTPUT"
               echo "reason=declared-pr-checks-red" >> "$GITHUB_OUTPUT"
               exit 0
@@ -691,6 +791,7 @@ jobs:
               echo "Declared adaptation ${CONSUMER_REPO}#${target} @ ${sha} has required context(s) not yet green: ${pending_list}"
               echo "found=false" >> "$GITHUB_OUTPUT"
               echo "number=$target" >> "$GITHUB_OUTPUT"
+              echo "sha=$sha" >> "$GITHUB_OUTPUT"
               echo "pending_contexts=$pending_list" >> "$GITHUB_OUTPUT"
               echo "reason=declared-pr-checks-pending" >> "$GITHUB_OUTPUT"
               exit 0
@@ -735,6 +836,8 @@ jobs:
         working-directory: ${{ matrix.workdir }}
         env:
           CARGO_BUILD_JOBS: "1"
+          # See leg 1: authenticates postgresql_embedded's build script.
+          GITHUB_TOKEN: ${{ github.token }}
         run: cargo check --workspace --all-targets
 
       # ----------------------------------------------------------------
@@ -756,6 +859,8 @@ jobs:
           DECLARED_RED: ${{ steps.declare.outputs.red_contexts }}
           DECLARED_PENDING: ${{ steps.declare.outputs.pending_contexts }}
           LEG2: ${{ steps.leg2.outcome }}
+          EVENT_NAME: ${{ github.event_name }}
+          SCHEMAS_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
 
@@ -779,6 +884,31 @@ jobs:
             exit 1
           fi
 
+          # NOT A PULL REQUEST (push to main, or workflow_dispatch): leg 1's
+          # verdict IS the verdict. There is no PR to declare an adaptation on,
+          # so leg 2 has nothing to resolve, and the PR-oriented remedy below
+          # (label THIS PR) would be advice to nobody.
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            if [ "$LEG1" = "success" ]; then
+              echo "PASS: ${CONSUMER} main (${MAIN_SHA}) compiles against qontinui-schemas @ ${SCHEMAS_SHA} (${EVENT_NAME})."
+              exit 0
+            fi
+            echo "::error::${CONSUMER} main (${MAIN_SHA}) does NOT compile against qontinui-schemas @ ${SCHEMAS_SHA} (${EVENT_NAME})."
+            echo ""
+            echo "This is a CONSUMER BREAK on this schemas commit, not a PR's problem. One of:"
+            echo "  * a breaking schemas change landed and its declared adaptation has not landed YET"
+            echo "    (expected, transient: coord lands the adaptation after the schemas PR);"
+            echo "  * a breaking schemas change landed with no adaptation;"
+            echo "  * ${CONSUMER} main stopped compiling on its own."
+            echo "Read the leg 1 log for the first error and fix whichever side owns it."
+            if [ "$EVENT_NAME" = "push" ]; then
+              echo "coord reads THIS run as schemas main's baseline. Once the consumer side is fixed, re-run this"
+              echo "run's failed jobs (gh run rerun ${{ github.run_id }} --failed), which keeps event=push and"
+              echo "writes a fresh baseline. A workflow_dispatch does NOT clear it: coord ignores non-push runs."
+            fi
+            exit 1
+          fi
+
           if [ "$LEG1" = "success" ]; then
             echo "PASS: ${CONSUMER} main (${MAIN_SHA}) compiles against this PR. Non-breaking change."
             echo "Leg 2 did not run (and must not have) — there is nothing to sequence."
@@ -795,9 +925,6 @@ jobs:
             exit 0
           fi
 
-          echo "::error::${CONSUMER}: breaking change with no verified adaptation."
-          echo ""
-
           # A red/pending adaptation is its OWN failure mode with its OWN
           # remedy — never let it fall into the generic catch-all below, which
           # would describe an adaptation that exists and compiles as an
@@ -808,7 +935,30 @@ jobs:
             declared-pr-checks-red|declared-pr-checks-pending) checks_case="yes" ;;
           esac
 
+          if [ -z "$checks_case" ]; then
+            echo "::error::${CONSUMER}: breaking change with no verified adaptation."
+            echo ""
+          fi
+
           if [ -n "$checks_case" ]; then
+            # The TYPED annotation: its title tells coord this red is "awaiting
+            # a declared adaptation's CI", not a real break (title grammar:
+            # .github/scripts/consumer-verdict-annotation.sh). If the script
+            # refuses (malformed input), fall back to the untitled line, so
+            # coord reads the red as unexplained — never a wrong title.
+            if [ "$DECLARE_REASON" = "declared-pr-checks-red" ]; then
+              annotation_msg="${CONSUMER}: breaking change awaiting declared adaptation ${CONSUMER_REPO}#${DECLARED_NUM:-?}, RED on required check(s): ${DECLARED_RED:-<unknown>}"
+            else
+              annotation_msg="${CONSUMER}: breaking change awaiting declared adaptation ${CONSUMER_REPO}#${DECLARED_NUM:-?}, required check(s) not yet green: ${DECLARED_PENDING:-<unknown>}"
+            fi
+            if annotation="$(bash "${GITHUB_WORKSPACE}/qontinui-schemas/.github/scripts/consumer-verdict-annotation.sh" \
+                  "${DECLARE_REASON#declared-pr-}" "$CONSUMER_REPO" "${DECLARED_NUM:-}" "${DECLARED_SHA:-}" \
+                  "$annotation_msg")"; then
+              echo "$annotation"
+            else
+              echo "::error::${CONSUMER}: breaking change with no verified adaptation."
+            fi
+            echo ""
             if [ "$DECLARE_REASON" = "declared-pr-checks-red" ]; then
               echo "The declared adaptation ${CONSUMER_REPO}#${DECLARED_NUM} is RED on required status check(s):"
               echo "  ${DECLARED_RED:-<unknown>}"
@@ -836,7 +986,7 @@ jobs:
             echo "         frozen payload, but every cross-repo read in leg 2 is LIVE, so it correctly"
             echo "         sees the now-green adaptation), or"
             echo "       * remove and re-apply the coord:upstream-of label (fires 'unlabeled'/'labeled')."
-            echo "     Either way leg 1 recompiles: budget ~38 min."
+            echo "     Either way leg 1 recompiles: budget a few minutes with a warm cache, plus the hosted queue."
             echo "  NOT workflow_dispatch — it carries no PR number, so leg 2 exits 'not-a-pull-request'"
             echo "  and no declaration can resolve."
             echo ""
@@ -871,7 +1021,12 @@ jobs:
           echo "  2. Label THIS PR:  coord:upstream-of=${CONSUMER}#<pr-number>"
           echo "     Use the coord-pr-label skill — it validates the namespace before sending."
           echo "     Direction matters: upstream-of makes the NAMED PR wait; this PR never waits."
-          echo "  3. This gate re-runs on the 'labeled' event automatically — no manual re-run needed."
+          echo "  3. Applying the label re-fires this workflow ('labeled'). That run goes green only if the"
+          echo "     declared PR is ALREADY green on every required check of its repo's main and compiles"
+          echo "     against this PR. While its CI is pending or red the run goes red with"
+          echo "     declared-pr-checks-pending / declared-pr-checks-red, and NOTHING re-fires it when the"
+          echo "     declared PR turns green: after it does, run gh run rerun ${{ github.run_id }} --failed"
+          echo "     (or remove and re-apply the label)."
           echo "  4. The declared PR must ALSO be green on its own required checks — a declaration"
           echo "     that cannot land does not sequence anything."
           echo ""
@@ -897,9 +1052,12 @@ jobs:
   #     rust/tests/fixtures/ui_bridge_sdk/ may not be Modified, Deleted or
   #     Renamed (a new capture from a new SDK release is an Addition and
   #     always passes; the capture/ harness is not guarded);
-  #   - rust/tests/ui_bridge_sdk_wire.rs may not be Modified or Deleted — an
-  #     edit could #[ignore] the gate, lower MIN_FIXTURES or repoint the
-  #     fixture directory, and its 4 tests are far below rust-ci's floor.
+  #   - rust/tests/ui_bridge_sdk_wire.rs and its page-health siblings
+  #     rust-vision-core/tests/ui_bridge_sdk_page_health*_wire.rs (which gate
+  #     the page_health/ subdirectory as Observation<PageHealthValue>) may not
+  #     be Modified or Deleted — an edit could #[ignore] the gate, lower
+  #     MIN_FIXTURES or repoint the fixture directory, and their handful of
+  #     tests are far below rust-ci's floor.
   # The label is the deliberate decision (retiring an SDK's wire, or
   # changing the gate itself), visible on the PR.
   #
@@ -931,17 +1089,18 @@ jobs:
           set -euo pipefail
           fixtures='rust/tests/fixtures/ui_bridge_sdk/'
           test_file='rust/tests/ui_bridge_sdk_wire.rs'
+          page_health_tests='rust-vision-core/tests/ui_bridge_sdk_page_health*_wire.rs'
           # --diff-filter=a: every change EXCEPT an Addition. --no-renames
           # splits a rename into D + A, so its D side is caught here. -z keeps
           # any file name intact. Written to a file first so a failing
           # `git diff` fails the step under set -e.
           changed_list="$RUNNER_TEMP/wire-gate-changed"
           git diff --no-renames --name-only --diff-filter=a -z \
-            "$BASE_SHA...$HEAD_SHA" -- "$fixtures" "$test_file" > "$changed_list"
+            "$BASE_SHA...$HEAD_SHA" -- "$fixtures" "$test_file" "$page_health_tests" > "$changed_list"
           violations=()
           while IFS= read -r -d '' path; do
             case "$path" in
-              "$test_file") violations+=("$path") ;;
+              "$test_file" | $page_health_tests) violations+=("$path") ;;
               "${fixtures}capture/"*) ;;
               "$fixtures"*.json) violations+=("$path") ;;
             esac
@@ -1028,9 +1187,35 @@ jobs:
       - name: Aggregate consumer verdicts
         env:
           RESULT: ${{ needs.consumer-check.result }}
+          EVENT_NAME: ${{ github.event_name }}
+          SCHEMAS_SHA: ${{ github.sha }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          echo "consumer-check aggregate result: $RESULT"
+          echo "consumer-check aggregate result: $RESULT (event: $EVENT_NAME)"
+          # Off a pull request (push to main, workflow_dispatch) wire-gate-guard
+          # is skipped (it diffs a PR against its base), and consumer-check's
+          # result is leg 1's verdict alone: green iff every consumer's main
+          # compiles against this schemas sha. `skipped` is NOT green here (a
+          # dispatch used to read it so): consumer-check carries no `if:`, so a
+          # skipped result off a PR means nothing was compiled.
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            case "$RESULT" in
+              success)
+                echo "Every consumer's main compiles against qontinui-schemas @ ${SCHEMAS_SHA}."
+                exit 0
+                ;;
+              cancelled)
+                echo "::error::NO VERDICT: consumer-check was cancelled. This is not evidence a consumer is broken; re-run this workflow."
+                exit 1
+                ;;
+              *)
+                echo "::error::At least one consumer's main does NOT compile against qontinui-schemas @ ${SCHEMAS_SHA} — a consumer break on ${REF_NAME}."
+                echo "Open the per-consumer consumer-check job above for the first compile error."
+                exit 1
+                ;;
+            esac
+          fi
           case "$RESULT" in
             success|skipped)
               echo "All consumers either compile against this PR at main, or have a verified declared adaptation."
@@ -1040,9 +1225,32 @@ jobs:
               echo "::error::NO VERDICT: consumer-check was cancelled before any consumer reached a verdict. This is not evidence a consumer is broken. A superseding run posts the verdict; otherwise re-run this workflow."
               exit 1
               ;;
+            failure)
+              # Typed title: this aggregate has no failure of its own — its red
+              # is derived from consumer-check's (coord pairs it with that run's
+              # adaptation-awaited annotation, when there is one).
+              echo "::error title=verdict-derived consumer-check::At least one consumer is broken by this PR with no verified adaptation."
+              echo "Open the per-consumer consumer-check job above for the exact label to apply."
+              exit 1
+              ;;
             *)
               echo "::error::At least one consumer is broken by this PR with no verified adaptation."
               echo "Open the per-consumer consumer-check job above for the exact label to apply."
               exit 1
               ;;
           esac
+
+  # ------------------------------------------------------------------
+  # consumer-verdict-annotation-test: the typed annotation's title grammar
+  # (adaptation-awaited ...) is a contract coord parses. consumer-check only
+  # emits it on a breaking PR with a pending/red declared adaptation, so
+  # without this job nothing would exercise a change to the script until that
+  # rare red was already wrong. Deliberately NOT in consumer-gate's `needs`.
+  # ------------------------------------------------------------------
+  consumer-verdict-annotation-test:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: The consumer verdict annotation's lines and refusals
+        run: bash .github/scripts/test-consumer-verdict-annotation.sh

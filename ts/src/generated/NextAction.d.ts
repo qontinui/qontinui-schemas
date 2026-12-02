@@ -21,6 +21,13 @@ export interface NextAction {
   /**
    * What the action applies to: the command to run, the page to open, the
    * setting to set, the gate to wait for. Its meaning is fixed by `kind`.
+   * On [`NextActionKind::RetryLater`] it is what to re-check BEFORE
+   * retrying, because the earlier attempt may already have taken effect (a
+   * [`RefusalCode::UpstreamTimeout`] write); [`NextAction::render`] then
+   * says so. Omit it on a retry that is safe to repeat blindly.
+   * On [`NextActionKind::RequestAccess`] it names WHO can grant the access,
+   * as a role noun in the reader's words (`"a project admin"`), and is
+   * rendered unquoted.
    */
   target?: string | null;
   /**
