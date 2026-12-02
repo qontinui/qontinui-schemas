@@ -30,8 +30,9 @@
 //! silently, which is why it is acceptable — not because it cannot happen.
 //!
 //! **A breaking change costs a consumer RE-PIN, not an in-band version bump.**
-//! This crate is unpublished (it is absent from `release-please-config.json`
-//! and from `publish-rust.yml`), so every consumer pins a commit instead:
+//! This crate is unpublished (it is absent from `release-please-config.json`,
+//! and no workflow publishes any crate in this workspace), so every consumer
+//! pins a commit instead:
 //! qontinui-runner by Rust path dependency, qontinui-web's CI style gate by
 //! the `qontinui_schemas_sha` in its root `style-gate.lock`. There is no DSL
 //! version field anywhere in this crate to bump.

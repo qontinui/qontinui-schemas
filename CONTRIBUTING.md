@@ -101,13 +101,14 @@ Both are therefore green-or-blocking on *every* PR, not just Rust-touching ones.
 
 ### Not merge gates
 
-These three are release-time, not PR-time. See [`## Releasing`](#releasing) for full mechanics; the one-liners below exist only so the merge-gate set above isn't conflated with them:
+These two are release-time, not PR-time. See [`## Releasing`](#releasing) for full mechanics; the one-liners below exist only so the merge-gate set above isn't conflated with them:
 
 - `release-please.yml` — runs on push to `main` to maintain the release PR.
 - `publish.yml` — `ts-v*` tag-triggered npm publish.
-- `publish-rust.yml` — `rust-v*` / `rust-runner-client-v*` tag-triggered crates.io publish.
 
-If any of the three goes red on a tag push, that's a release-time problem — file an issue but don't treat it as merge-blocking on unrelated PRs.
+The Rust crates have no publish workflow: they are consumed by path dependency only and are not published to crates.io.
+
+If either goes red, that's a release-time problem — file an issue but don't treat it as merge-blocking on unrelated PRs.
 
 ### Test locally first
 
@@ -210,13 +211,15 @@ If a rule fires unexpectedly — e.g. a `.github/workflows/*.yml` job was rename
 
 ## Releasing
 
-This repo publishes three artifacts to two registries:
+This repo versions three artifacts and publishes one of them:
 
 | Artifact | Path | Registry | Tag prefix |
 |---|---|---|---|
-| `qontinui-types` (Rust crate) | `rust/` | crates.io | `rust-v*` |
-| `qontinui-runner-client` (Rust crate) | `rust-runner-client/` | crates.io | `rust-runner-client-v*` |
+| `qontinui-types` (Rust crate) | `rust/` | none — path dependency only | `rust-v*` |
+| `qontinui-runner-client` (Rust crate) | `rust-runner-client/` | none — path dependency only | `rust-runner-client-v*` |
 | `@qontinui/shared-types` (npm package) | `ts/` | npm | `ts-v*` |
+
+**The Rust crates are not published.** Every consumer (qontinui-runner, qontinui-coord, qontinui-supervisor) takes them as a `path =` dependency on a sibling checkout, and no outside Rust consumer is expected, so the crates.io publish was retired on 2026-12-02 (coord finding `42793afc`). Both manifests carry `publish = false`, so an accidental `cargo publish` is refused. release-please still bumps their versions and tags them: `sibling-pin-check.sh` in qontinui-claude-config compares each crate's `[package]` version with its consumers' `Cargo.lock`, so the versions must keep moving. A Rust tag publishes nothing; it is release-please's anchor.
 
 Versioning and changelog generation are managed by [release-please](https://github.com/googleapis/release-please) in monorepo mode (`release-please-config.json` + `release-please-manifest.json`). Conventional-commits is a hard rule (enforced by `commitlint.yml` on every PR) — `feat:` → minor, `fix:` → patch, `feat!:` / `BREAKING CHANGE:` → major.
 
@@ -227,19 +230,17 @@ Versioning and changelog generation are managed by [release-please](https://gith
 3. **Review the release PR carefully** — read the version bumps, read the CHANGELOG entries. Edit them if needed (release-please respects manual edits).
 4. **Merge the release PR.** This:
    - Creates per-component tags: e.g. `rust-v0.1.2`, `rust-runner-client-v0.1.0`, `ts-v0.2.4`.
-   - Tag pushes fire `publish-rust.yml` (Rust crates) or `publish.yml` (TS package).
+   - A `ts-v*` tag push fires `publish.yml` (npm). The Rust tags fire nothing.
 
-The publish workflows: re-run full `rust-ci.yml` on the tagged SHA (F2 hard gate), check whether the version is already on the registry (skip-if-published guard), run `cargo publish --dry-run` (F4 packaging pre-flight), then the real `cargo publish`, authenticated with a ~30-minute crates.io Trusted Publishing token minted from the job's GitHub OIDC identity by `rust-lang/crates-io-auth-action` (no repo secret; see "Provisioning credentials"). Any failure leaves the registry unchanged.
-
-**No auto-merge on release PRs.** The release PR is the human gate; auto-merging it defeats the purpose. `cargo publish` is irreversible — `cargo yank` only hides the version, it does not free the version number for reuse.
+**No auto-merge on release PRs.** The release PR is the human gate; auto-merging it defeats the purpose. `npm publish` is irreversible — a published version number can never be reused.
 
 ### Manual override (emergency / anchor tag)
 
-For situations where release-please isn't appropriate — emergency hotfix, a new crate's release-please anchor tag (its first version is an owner-local `cargo publish`; see "Pre-release / RC channel"), or a publish retry — bypass the release PR and tag directly. **Three files must move in lock-step:**
+For situations where release-please isn't appropriate — emergency hotfix, a new component's release-please anchor tag, or an npm publish retry — bypass the release PR and tag directly. **Three files must move in lock-step:**
 
 1. `<crate>/Cargo.toml` (or `package.json`) — version bump.
 2. `release-please-manifest.json` — the component entry must match the new version.
-3. The tag `<component>-v<version>` on the merge SHA (which also fires the publish workflow and creates the GitHub release). **The tag, not `last-release-sha`, is what anchors release-please** — see "Why `last-release-sha` matters — and what actually anchors a release" below. Setting the component's `last-release-sha` in `release-please-config.json` is optional bookkeeping; it is not consulted once a manifest version is set.
+3. The tag `<component>-v<version>` on the merge SHA (which creates the GitHub release, and for `ts-v*` also fires the npm publish). **The tag, not `last-release-sha`, is what anchors release-please** — see "Why `last-release-sha` matters — and what actually anchors a release" below. Setting the component's `last-release-sha` in `release-please-config.json` is optional bookkeeping; it is not consulted once a manifest version is set.
 
 If you skip step 3, release-please's next "chore: release main" PR will re-propose every conventional commit in the component's history, including the change you just shipped — see PRs #34 → #35 → #36 → #37 (2026-05-10) for the full thrash and recovery, and qontinui-schemas#160 (2026-09) for the same shape reached through a release PR that landed untagged.
 
@@ -259,23 +260,13 @@ gh pr create --title "chore: release qontinui-types 0.1.3"
 git checkout main && git pull
 git tag rust-v0.1.3
 git push origin rust-v0.1.3
-# Tag fires publish-rust.yml → verify-ci → F4 dry-run → cargo publish
+# A Rust tag publishes nothing; it anchors release-please.
 
 # The tag above is the anchor release-please reads. (Historical step 4 —
 # a follow-up PR bumping rust.last-release-sha in release-please-config.json
 # — is optional bookkeeping: that key is not consulted once a manifest
 # version is set. See "what actually anchors a release" below.)
 ```
-
-Or use the `workflow_dispatch` escape hatch (skips the tag, fires the workflow directly):
-
-```bash
-gh workflow run publish-rust.yml -f crate=both
-gh workflow run publish-rust.yml -f crate=qontinui-types
-gh workflow run publish-rust.yml -f crate=qontinui-runner-client
-```
-
-Both paths still go through the F2 + F4 gates.
 
 #### Why `last-release-sha` matters — and what actually anchors a release
 
@@ -380,14 +371,13 @@ read as unbounded. No consumer uses that form today — every schemas dep in all
 four repos is a single-line inline table — so this is a caveat on the census, not
 a hole in the table.
 
-The one bound that stays is in this repo. `rust-runner-client` is published
-to crates.io, and `cargo publish` needs a `version` on its `qontinui-types`
-path dep. **release-please owns that line**: its `cargo-workspace` plugin
-rewrites the requirement to the new version inside the release PR itself,
-patch-bumps `qontinui-runner-client`, and regenerates the root `Cargo.lock`.
-So do not hand-widen it. `rust-ci` checks the lock with `cargo fetch --locked`,
-and `publish-rust.yml` makes the runner-client publish wait until the required
-qontinui-types version is on crates.io.
+The one bound that stays is in this repo: `rust-runner-client`'s `version`
+on its `qontinui-types` path dep. It dates from the crates.io publish, which
+needed that `version`; the crate is no longer published, but **release-please
+owns that line**: its `cargo-workspace` plugin rewrites the requirement to the
+new version inside the release PR itself, patch-bumps `qontinui-runner-client`,
+and regenerates the root `Cargo.lock`. So do not hand-widen it. `rust-ci`
+checks the lock with `cargo fetch --locked`.
 The one exception is a feature PR that hand-declares the next `qontinui-types`
 version so a consumer's sibling pin can tell it from `main`: when that version
 is a MAJOR, this bound moves to it in the same commit (a `^N` bound cannot
@@ -398,18 +388,20 @@ just this PR's (the highest of: `fix` = one patch, `feat` = one minor, `feat!` =
 one major above the anchor), never stack on another unreleased hand bump, and
 never touch `release-please-manifest.json`.
 
-**On a qontinui-types MAJOR, give runner-client a real version too.** The
-plugin always PATCH-bumps a dependent, so 0.2.0 would become 0.2.1 while its
-public API, built on `qontinui-types::wire`, changes major under it. A
-crates.io user on `^0.2` would then silently pick up qontinui-types 2.x. Land
-a commit touching `rust-runner-client/` with a `Release-As: 0.3.0` footer in
-the same release. A `feat!` does not do this: without `bump-minor-pre-major`,
-release-please turns a breaking change on a 0.x crate into 1.0.0. Plan:
-`2026-09-13-schemas-major-release-wedges-consumers`.
-`release-pr-sanity` fails the release PR if runner-client's minor did not move.
+**A qontinui-types MAJOR no longer needs a runner-client minor.** The
+`cargo-workspace` plugin PATCH-bumps a dependent, so runner-client goes e.g.
+0.2.0 → 0.2.1 while qontinui-types goes up a major. That used to matter
+because a crates.io user on `^0.2` would silently pick up the new major, and
+`release-pr-sanity` refused such a release PR. With crates.io publishing
+retired, every consumer takes the crates by path and `sibling-pin-check.sh`
+compares each crate's own version, so the rule protected no one and was
+removed. If you still want runner-client to carry a particular version, land a
+commit touching `rust-runner-client/` with a `Release-As: <version>` footer. A
+`feat!` does not do this: without `bump-minor-pre-major`, release-please turns
+a breaking change on a 0.x crate into 1.0.0.
 
-The footer only counts while nothing but trailers follows it to the end of the
-message; a blank line does not protect it from later prose. `git cherry-pick -x`
+A `Release-As:` footer only counts while nothing but trailers follows it to the
+end of the message; a blank line does not protect it from later prose. `git cherry-pick -x`
 appends `(cherry picked from commit …)` after it, and release-please then reads
 no `Release-As` at all, without any error. That
 happened to the 0.3.0 commit (`f6107595`) when #269 carried it over from #206,
@@ -424,26 +416,6 @@ The ergonomics of skipping the anchor: every override generates one stale
 "chore: release main" PR proposing the wrong version that you close by hand. The
 ergonomics of doing it: one tag.
 
-### Pre-release / RC channel
-
-A crate that does not exist on crates.io yet cannot be published by `publish-rust.yml`: Trusted Publishing only authorizes uploads to an existing crate. Its first version is an owner-local `cargo publish`, after which the owner registers the trusted publisher (see "Provisioning credentials") and tag-driven publishing works from the second version on.
-
-The first publish of any new crate to crates.io should ship as `-rc.1` first, validate the registry round-trip (consumer pulls from crates.io, integration works), then promote to stable. This is decision 5 in `qontinui-dev-notes/rust-release-engineering/SESSION_PROMPT.md`. For a NEW crate that `-rc.1` is the owner-local first publish above; its tag is then only the release-please anchor (the workflow's skip-if-published guard no-ops the run). Tag-driven RC publishing, as in the example below, applies to a crate that already exists.
-
-```bash
-# Existing crate: bump rust/Cargo.toml to 0.1.2-rc.1 + update manifest
-git tag rust-v0.1.2-rc.1 && git push origin rust-v0.1.2-rc.1
-
-# Validate by adding the RC to a throwaway test repo:
-#   qontinui-types = "=0.1.2-rc.1"
-# and `cargo build`-ing.
-
-# Phase 10 promotion: bump to 0.1.2 and re-tag.
-git tag rust-v0.1.2 && git push origin rust-v0.1.2
-```
-
-**Cross-crate RC dependency wrinkle.** When `qontinui-types` is at an RC version on crates.io but `qontinui-runner-client` needs to consume it (e.g. while a runner-client release depends on a types RC), Cargo's caret range `^0.1` does NOT match pre-release versions like `0.1.2-rc.1` — pre-releases require an explicit pre-release version specifier. Pin runner-client's `qontinui-types` dep to `=0.1.2-rc.1` for the duration of the RC, then change it back to `^0.1.2` after the types crate promotes to stable.
-
 ### Bootstrapping a new release-please component
 
 Adding a new package to `release-please-config.json` and `release-please-manifest.json` does **not** by itself give release-please enough state to behave correctly. release-please's monorepo strategy needs an *anchor tag* per component (`<component>-v<manifest-version>`) — without one, it falls back to walking all of git history for that component's path and applies conventional-commit rules from the very beginning, which routinely produces wrong bumps (e.g. attributing the commit that *introduced* the package as a `feat:` and proposing a minor bump on its first appearance).
@@ -452,24 +424,20 @@ The `bootstrap-sha` and `last-release-sha` per-package config keys are documente
 
 1. Bump the new component's `Cargo.toml` / `package.json` to the intended first-publish version, in lockstep with `release-please-manifest.json`.
 2. Open + merge a `chore:` PR with those bumps.
-3. Tag the merge SHA as `<component>-v<version>` and push the tag — this fires the publish workflow and creates the first GitHub release. For a Rust crate that is not on crates.io yet, the workflow cannot publish it (Trusted Publishing needs an existing crate): publish that first version from an owner's machine with `cargo publish` and register the trusted publisher before tagging.
+3. Tag the merge SHA as `<component>-v<version>` and push the tag — this creates the first GitHub release (and, for an npm component, fires its publish workflow).
 4. From then on, release-please finds the anchor tag, walks only post-tag commits affecting the component's path, and proposes correct bumps.
 
 Until step 3 lands, expect release-please to open release PRs proposing wrong bumps on the new component. Force-close them; they'll be regenerated correctly once the anchor tag exists.
 
 ### When a publish fails
 
-`cargo publish` is irreversible. The recovery options:
+Only `@qontinui/shared-types` is published (npm, via `publish.yml`). `npm publish` is irreversible: a version number, once published, cannot be reused.
 
-- **Bug found post-publish, version still healthy enough to ship:** open a follow-up PR, let release-please bump to the next patch (`0.1.2` → `0.1.3`), re-publish.
-- **Bug makes the version actively dangerous:** `cargo yank --version 0.1.2 qontinui-types` makes the version invisible to new dependency resolutions but does NOT free the version number for re-publish. Then bump to `0.1.3` and re-publish.
-- **Workflow failed before the real publish (e.g. dry-run caught an issue):** fix the issue, push a new tag (re-tagging is fine since the workflow's skip-if-published guard makes re-runs safe).
-
-The `cargo publish --dry-run` step (F4) catches the most common failure modes (missing license file, malformed manifest, unbuildable extracted package) before the real publish ever runs. Treat a dry-run failure as a normal CI failure.
+- **Bug found post-publish:** open a follow-up PR and let release-please bump to the next patch, which publishes a new version.
+- **Workflow failed before the publish step:** fix the issue, then re-run the failed run.
 
 ### Provisioning credentials
 
-- **crates.io trusted publishing** (OIDC): `publish-rust.yml` mints a short-lived token per job with `rust-lang/crates-io-auth-action`, so there is no repo secret to provision or rotate. A crate owner registers, once per crate at crates.io → crate → Settings → Trusted Publishing, a GitHub publisher with owner `qontinui`, repository `qontinui-schemas`, workflow `publish-rust.yml` and no environment, and enables **Trusted Publishing only** on the same page so token uploads are refused. The long-lived token this replaced expired silently: every `rust-v*` tag from 1.2.0 through 1.9.0 failed at upload with `the remote server responded with an error (status 403 Forbidden): authentication failed`.
 - **npm trusted publishing** (OIDC): `publish.yml` uses GitHub Actions' OIDC integration with npm, no static token required. See npm's "Trusted Publishers" documentation if the OIDC trust needs to be re-established.
 
 ## Reporting bugs / requesting features
