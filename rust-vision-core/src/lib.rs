@@ -56,7 +56,7 @@ pub use element_media::{
 };
 pub use element_snapshot::{
     display_snapshot_id, intersection, region_contains, regions_overlap, Element, ElementRect,
-    ElementSnapshot, Rgb, VisibilityReason,
+    ElementSnapshot, Rgb, SnapshotRegistration, VisibilityReason,
 };
 pub use error::VisionError;
 pub use frame::{CaptureBackend, Frame, FrameSource, FrameSourceKind, Region};
