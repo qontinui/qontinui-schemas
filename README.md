@@ -138,6 +138,8 @@ Licensed under the GNU Affero General Public License v3.0 or later (AGPL-3.0-or-
 
 **One exception: the `vision-audit` analyzer is MIT.** The [`rust-vision-core/`](rust-vision-core/) crate (`qontinui-vision-core`) and the `vision-audit` binary built from it are licensed under the MIT License — see [`rust-vision-core/LICENSE`](rust-vision-core/LICENSE). The analyzer runs inside other people's development pipelines (CI style gates, acceptance harnesses), so it carries the same permissive licence as the UI Bridge. It depends on no other crate in this repository. Everything else here stays AGPL-3.0-or-later.
 
+**Second exception: the generated contract bindings are MIT.** `src/qontinui_schemas/generated/` and `ts/src/generated/` carry the MIT License (a `LICENSE` file in each directory), because tools outside the AGPL apps (qontinui-studio, MIT) import the contracts they are bound by. They import only the standard library, `pydantic` and each other, which `tests/test_generated_license_posture.py` enforces. The packages that ship them (`qontinui-schemas`, `@qontinui/shared-types`) are therefore `AGPL-3.0-or-later AND MIT`; versions published earlier stay AGPL-3.0-or-later. Importing them through the packages still loads the AGPL top-level modules (Python `qontinui_schemas/__init__.py`; the npm entry points), so a permissive consumer that must avoid AGPL code takes the self-contained generated files on their own.
+
 ## Related Projects
 
 - [qontinui-coord](https://github.com/qontinui/qontinui-coord) - the digital twin of the development process and merge authority
