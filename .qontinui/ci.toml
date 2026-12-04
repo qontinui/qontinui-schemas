@@ -190,6 +190,13 @@
 #    `the_schema_and_validate_agree_on_the_corpus` in
 #    rust/tests/ledger_envelope_golden.rs — does run here, inside `rust-test`.
 #    (Plan 2026-11-24-ledger-envelope-schema-agreement-under-ajv-and-python-jsonschema.)
+#
+# 14. rust-ci's "Pool label set and lane declaration agree everywhere" step is
+#    NOT mirrored. It needs python3 3.11+ (tomllib) on PATH, which this lane
+#    cannot provision (gap 7), and it checks workflow text and the lane
+#    declaration (.qontinui/ci-pool-variables.toml), not the code this lane
+#    builds. (Plan 2026-11-11-coord-owns-ci-lane-variables, Phase 2c.)
+#
 # ===========================================================================
 
 version = 1
