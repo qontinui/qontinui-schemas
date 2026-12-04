@@ -34,11 +34,16 @@ ALLOWED_THIRD_PARTY = {"pydantic"}
 # `export ... from`, side-effect `import "x"`, `import x = require("x")`, dynamic
 # `import("x")` and `/// <reference types|path="x" />`.
 TS_SPECS = (
-    re.compile(r"""^\s*(?:import|export)\b[^;]*?(?<=[\s}*])from\s*(['"])([^'"]+)\1""", re.M | re.S),
+    re.compile(
+        r"""^\s*(?:import|export)\b[^;]*?(?<=[\s}*])from\s*(['"])([^'"]+)\1""",
+        re.M | re.S,
+    ),
     re.compile(r"""^\s*import\s*(['"])([^'"]+)\1""", re.M),
     re.compile(r"""\brequire\s*\(\s*(['"])([^'"]+)\1"""),
     re.compile(r"""\bimport\s*\(\s*(['"])([^'"]+)\1"""),
-    re.compile(r"""^\s*///\s*<reference\s+(?:types|path)\s*=\s*(['"])([^'"]+)\1""", re.M),
+    re.compile(
+        r"""^\s*///\s*<reference\s+(?:types|path)\s*=\s*(['"])([^'"]+)\1""", re.M
+    ),
 )
 
 
@@ -54,7 +59,9 @@ def test_generated_directory_carries_the_mit_licence(directory: Path) -> None:
 def test_generated_python_imports_nothing_agpl() -> None:
     modules = sorted(PY_DIR.rglob("*.py"))
     assert modules, f"no generated Python modules under {PY_DIR}"
-    stdlib = set(sys.stdlib_module_names) | {"__future__"}
+    # importlib is excluded: generated models have no use for it, and a bare
+    # `import_module(...)` would otherwise load AGPL modules unseen.
+    stdlib = (set(sys.stdlib_module_names) | {"__future__"}) - {"importlib"}
     offenders: list[str] = []
     for path in modules:
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -67,14 +74,15 @@ def test_generated_python_imports_nothing_agpl() -> None:
                     # level below generated/, so it may climb at most one level.
                     depth = len(path.relative_to(PY_DIR).parts) - 1
                     if node.level - 1 > depth:
-                        offenders.append(f"{path.relative_to(REPO)}: relative import leaves generated/")
+                        rel = path.relative_to(REPO)
+                        offenders.append(f"{rel}: relative import leaves generated/")
                     continue
                 roots = [(node.module or "").split(".")[0]]
-            elif (
-                isinstance(node, ast.Call)
-                and (
-                    (isinstance(node.func, ast.Name) and node.func.id == "__import__")
-                    or (isinstance(node.func, ast.Attribute) and node.func.attr == "import_module")
+            elif isinstance(node, ast.Call) and (
+                (isinstance(node.func, ast.Name) and node.func.id == "__import__")
+                or (
+                    isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "import_module"
                 )
             ):
                 offenders.append(f"{path.relative_to(REPO)}: dynamic import")
@@ -84,7 +92,9 @@ def test_generated_python_imports_nothing_agpl() -> None:
             for root in roots:
                 if root not in stdlib and root not in ALLOWED_THIRD_PARTY:
                     offenders.append(f"{path.relative_to(REPO)}: imports {root}")
-    assert not offenders, "MIT bindings must not import AGPL code:\n" + "\n".join(offenders)
+    assert not offenders, "MIT bindings must not import AGPL code:\n" + "\n".join(
+        offenders
+    )
 
 
 def test_generated_typescript_imports_only_siblings() -> None:
@@ -96,6 +106,10 @@ def test_generated_typescript_imports_only_siblings() -> None:
         for pattern in TS_SPECS:
             for _, spec in pattern.findall(source):
                 target = (path.parent / spec).resolve()
-                if not spec.startswith(".") or not target.is_relative_to(TS_DIR.resolve()):
+                if not spec.startswith(".") or not target.is_relative_to(
+                    TS_DIR.resolve()
+                ):
                     offenders.append(f"{path.relative_to(REPO)}: imports {spec}")
-    assert not offenders, "MIT bindings must not import AGPL code:\n" + "\n".join(offenders)
+    assert not offenders, "MIT bindings must not import AGPL code:\n" + "\n".join(
+        offenders
+    )
