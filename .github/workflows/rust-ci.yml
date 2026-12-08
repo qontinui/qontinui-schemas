@@ -623,10 +623,11 @@ jobs:
     #
     # SKIPPED ON MERGE-CANDIDATE REFS. Candidate CI is what the self-hosted
     # routing exists to keep off the shared hosted queue, so this job does not
-    # add a hosted slot there. It does not take coord's land wait off the
-    # hosted queue on its own: ci-exec-windows (windows-latest) still runs on
-    # every candidate. The PR's own run is where this proof is made; a merge
-    # candidate carries the same tree rebased.
+    # add a hosted slot there. The Windows leg follows the same rule:
+    # ci-exec-windows is skipped on merge-candidate refs too, so a candidate
+    # does not wait on a hosted windows-latest slot either (that job's comment
+    # has the measurement). The PR's own run is where this proof is made; a
+    # merge candidate carries the same tree rebased.
     # Under candidate-ci.yml (workflow_call) `github.ref` is the caller's, so
     # the candidate ref is what this reads.
     if: ${{ !startsWith(github.ref, 'refs/heads/merge-candidate') }}
@@ -798,12 +799,35 @@ jobs:
     # desktop lane is mostly Windows — and its tests carry Windows-only arms
     # (the `cmd.exe /C` shim fallback, drive-letter path gates, `.exe` tool
     # resolution). Before the executor moved here those tests ran on the
-    # runner's windows-latest leg; this job keeps that coverage.
+    # runner's windows-latest leg; this job keeps that coverage on every run
+    # except a merge candidate: pull requests, pushes to main, dispatch, and
+    # publish-rust.yml's verify-ci gate before a crates.io upload.
+    #
+    # SKIPPED ON MERGE-CANDIDATE REFS, for provisioning-env-e2e-linux's reason.
+    # coord's candidate verdict waits on every check row on the candidate head,
+    # so while this job ran there, a candidate waited on a hosted windows-latest
+    # slot no required context names: median queue 33.7 min (max 84.1), the
+    # last job to finish in 7 of 8 candidates, run wall 36.6 min against 5.8
+    # without it. The PR's own run is where the Windows proof is made; a merge
+    # candidate carries the same tree rebased. The trade this accepts: a
+    # Windows-only break that appears only together with commits main gained
+    # after the PR's own run is no longer caught before the land; main's push
+    # run catches it after, as a red main, when the landing commit touches a
+    # push `paths:` entry (the job's code does). One touching only
+    # .gitattributes, rust-toolchain.toml or
+    # .github/scripts/ci-exec-lib-test-binary.awk surfaces it on whichever
+    # comes first: a PR run started after the land, or the next main push
+    # that touches a `paths:` entry. provisioning-env-e2e-linux and
+    # ledger-envelope-engines accept the same trade. A skipped row passes
+    # coord's check classification, and no job `needs:` this one, so nothing
+    # else is skipped with it. Under candidate-ci.yml (workflow_call)
+    # `github.ref` is the caller's, so the candidate ref is what this reads.
     #
     # NOT mirrored in .qontinui/ci.toml: that manifest is v1, whose one job
     # runs on any OS, so it cannot pin a Windows leg. A v2 `os = "windows"`
     # job can, once this repo's manifest moves to v2. The provisioning env e2e
     # below is not mirrored for that reason and for provisioning-env-e2e-linux's.
+    if: ${{ !startsWith(github.ref, 'refs/heads/merge-candidate') }}
     runs-on: windows-latest
     # A hung cargo would otherwise run to the 360-min default. The new steps
     # below carry their own bounds (setup-python 3, setup-node 3, the e2e 5);
@@ -829,7 +853,9 @@ jobs:
       # The provisioning env e2e's Windows leg; provisioning-env-e2e-linux says
       # what it proves. Windows is where the allowlist has the most to get right
       # (SystemRoot, APPDATA, LOCALAPPDATA, ComSpec, PATHEXT, compared
-      # case-insensitively), and the leg has no pool, so it always runs.
+      # case-insensitively), and the leg has no pool, so it runs whenever this
+      # job does: everywhere but merge-candidate refs, the publish gate
+      # included. It is skipped on merge-candidate refs with the job.
       - uses: actions/setup-python@v5
         timeout-minutes: 3
         with:
