@@ -67,14 +67,3 @@ type = "SessionFailure"
 runner_pr = "qontinui/qontinui-runner#2920"
 added = 2026-12-07
 schemas_pr = "qontinui/qontinui-schemas#327"
-
-# ScheduledTaskType::Command's output policy (plan
-# 2026-09-13-move-fleet-scheduling-into-qontinui Phase 1); registered by the
-# runner half, first qontinui-runner#3304; that draft was superseded by #3444,
-# then #3541, and the live carrier is qontinui-runner#3552, whose head registers
-# CommandOutput. Repointed and renewed 2026-12-07 (would warn from 2026-12-09).
-[[pending]]
-type = "CommandOutput"
-runner_pr = "qontinui/qontinui-runner#3552"
-added = 2026-12-07
-schemas_pr = "qontinui/qontinui-schemas#356"
