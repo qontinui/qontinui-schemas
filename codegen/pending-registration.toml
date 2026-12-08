@@ -63,17 +63,3 @@ type = "SessionFailure"
 runner_pr = "qontinui/qontinui-runner#2920"
 added = 2026-12-08
 schemas_pr = "qontinui/qontinui-schemas#327"
-
-# ScheduledTaskType::Command's output policy (plan
-# 2026-09-13-move-fleet-scheduling-into-qontinui Phase 1). First declared
-# 2026-11-27 against qontinui-runner#3304, which is now a parked draft whose
-# content moved to #3572. Repointed 2026-12-08 to qontinui-runner#3573, the
-# standalone registration + schemas pin 33764aa7 (#3572 carries the
-# `coord:downstream-of=qontinui-runner#3573` label, though not the commit).
-# Both register CommandOutput: whichever lands first clears this repo's
-# schema-drift red and makes this row STALE.
-[[pending]]
-type = "CommandOutput"
-runner_pr = "qontinui/qontinui-runner#3573"
-added = 2026-12-08
-schemas_pr = "qontinui/qontinui-schemas#356"
