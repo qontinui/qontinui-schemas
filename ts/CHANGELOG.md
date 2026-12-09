@@ -1,5 +1,33 @@
 # Changelog
 
+## [4.0.0](https://github.com/qontinui/qontinui-schemas/compare/ts-v3.1.0...ts-v4.0.0) (2026-12-09)
+
+
+### ⚠ BREAKING CHANGES
+
+* **types:** CanonicalHashError drops Canonicalize and gains NonFiniteNumber, UnsafeInteger and Serialize. Hashes change for inputs whose object keys sort differently in RFC 8785 than in serde_jcs (a key that prefixes another followed by U+0020/U+0021, control characters, or supplementary-plane vs U+E000-U+FFFF keys) and for any f32 field, which is now hashed as its widened f64. Keys made of ASCII letters, digits, _, - and . are unchanged. Inputs holding NaN, infinity or integers beyond 2^53-1 now return an error instead of a hash. SpecCheckResult.spec_content_hash is Option<String>.
+* qontinui-types no longer exports WorkerCoordinationMessage or ExtendIterationsRequest; the runner's schema_export registrations for them must be removed alongside (paired runner PR).
+* **vision-core:** element_above without paint-order evidence is unknown{hit_test_unmeasurable}
+* qontinui_types::verification::VerificationAgentContext and its TS/Python bindings are removed; they had no producer or consumer (coord finding 7c536351 item 1).
+* qontinui_types::verification no longer exports VerificationResult, DomainVerificationResult, IterationVerificationResults or TaskCompletionResult; qontinui_schemas.generated no longer exports their bindings, and @qontinui/shared-types no longer ships them under src/generated (no entry point ever re-exported them).
+
+### Features
+
+* delete producer-less WorkerCoordinationMessage and ExtendIterationsRequest ([cf02ead](https://github.com/qontinui/qontinui-schemas/commit/cf02ead93549e55225e108f72ed641bb63ee3725))
+* delete the dead VerificationAgentContext DTO ([4c1d051](https://github.com/qontinui/qontinui-schemas/commit/4c1d05168f92e8ee2c3e7552c38b894219080518))
+* delete the orchestrator verifier's result DTOs ([92badbd](https://github.com/qontinui/qontinui-schemas/commit/92badbd052a1fae4ac0df1deb10210efa6d123df))
+* **journey:** EdgeOutcome::VerdictUnknown for an action whose own verdict was not stated ([f0302fa](https://github.com/qontinui/qontinui-schemas/commit/f0302fa0df2de2dae9f6366c38587dcebbee1c37))
+* **scheduler:** add ScheduledTaskType::Command and CommandOutput ([4ee3077](https://github.com/qontinui/qontinui-schemas/commit/4ee307777e1b1e2c01446eaf047fb09e15b696a7))
+* **types:** restore the cli_session bindings for runner[#2920](https://github.com/qontinui/qontinui-schemas/issues/2920) ([b64fdb1](https://github.com/qontinui/qontinui-schemas/commit/b64fdb1837e498152a191e8dff2f391afb1497a0))
+* **vision-core:** hit_test_unmeasurable, and element_above answers it ([39a64bc](https://github.com/qontinui/qontinui-schemas/commit/39a64bcba20dfde940b6aea201e9c54e1cf6fa79))
+
+
+### Bug Fixes
+
+* merge_train glossary lists what actually holds a green PR (glossary v3) ([c9014c6](https://github.com/qontinui/qontinui-schemas/commit/c9014c63f00ef40a879ad1ca1b932d7756a69f94))
+* merge_train glossary names an unknown main as a hold too ([3b6e951](https://github.com/qontinui/qontinui-schemas/commit/3b6e9518df987cc574c2e0cf6b62dbdfde2b5b8c))
+* **types:** make canonical_hash genuine RFC 8785 and delete serde_jcs ([4dcf924](https://github.com/qontinui/qontinui-schemas/commit/4dcf924aa2c3a68c94ad12839ab7fe6e11a1d874))
+
 ## [3.1.0](https://github.com/qontinui/qontinui-schemas/compare/ts-v3.0.0...ts-v3.1.0) (2026-11-09)
 
 
