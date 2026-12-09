@@ -461,6 +461,121 @@ pub struct Element {
     /// converter unwraps the UI Bridge SDK's media observation into it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media: Option<ElementMedia>,
+    /// The producer's measured paint facts of this text element: the UI
+    /// Bridge SDK's `elements[].state.paint`, carried verbatim by a
+    /// converter. `None` is UNKNOWN (an SDK predating the facts, a non-text
+    /// element), never "opaque, filled, unclipped": `text_over_image_contrast`
+    /// keeps its widest bracket for an element that states none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paint: Option<ElementPaint>,
+}
+
+/// What decides whether a text element's glyphs can be read against what is
+/// behind them, as the SDK measured it (`ElementState.paint`). Every field is
+/// optional and a field the producer did not give is UNKNOWN, never a
+/// default. A value of the wrong type reads as not given rather than
+/// refusing the snapshot.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ElementPaint {
+    /// The product of the element's own `opacity` and every paint
+    /// ancestor's, in `[0, 1]`. A value outside it (or not a number) is read
+    /// as not given.
+    #[serde(
+        default,
+        rename = "compositedOpacity",
+        deserialize_with = "lenient_unit",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub composited_opacity: Option<f64>,
+    /// Computed `-webkit-text-fill-color` (`rgb(r, g, b)` / `rgba(r, g, b, a)`):
+    /// what paints the glyphs. See [`parse_css_colour`].
+    #[serde(
+        default,
+        rename = "textFillColor",
+        deserialize_with = "lenient_string",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub text_fill_color: Option<String>,
+    /// Computed `background-clip`; a list containing `text` clips the
+    /// background to the glyphs, so what they show is the background.
+    #[serde(
+        default,
+        rename = "backgroundClip",
+        deserialize_with = "lenient_string",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub background_clip: Option<String>,
+}
+
+impl ElementPaint {
+    /// Whether `background-clip` includes `text`.
+    pub fn clips_background_to_text(&self) -> bool {
+        self.background_clip.as_deref().is_some_and(|c| {
+            c.split(',')
+                .any(|part| part.trim().eq_ignore_ascii_case("text"))
+        })
+    }
+}
+
+/// A computed CSS colour as `(rgb, alpha)`: `rgb(r, g, b)`, `rgba(r, g, b, a)`
+/// (comma or space separated, `/ a` allowed), and the keyword `transparent`.
+/// `None` for anything else, which the caller reads as not understood.
+pub fn parse_css_colour(s: &str) -> Option<(Rgb, f64)> {
+    let s = s.trim().to_ascii_lowercase();
+    if s == "transparent" {
+        return Some((Rgb::new(0, 0, 0), 0.0));
+    }
+    let inner = s
+        .strip_prefix("rgba(")
+        .or_else(|| s.strip_prefix("rgb("))?
+        .strip_suffix(')')?;
+    let parts: Vec<&str> = inner
+        .split(|c: char| c == ',' || c == '/' || c.is_whitespace())
+        .filter(|p| !p.is_empty())
+        .collect();
+    if parts.len() != 3 && parts.len() != 4 {
+        return None;
+    }
+    let chan = |p: &str| -> Option<u8> {
+        let v: f64 = p.parse().ok()?;
+        (v.is_finite() && (0.0..=255.0).contains(&v)).then(|| v.round() as u8)
+    };
+    let alpha = match parts.get(3) {
+        None => 1.0,
+        Some(p) => {
+            let a = match p.strip_suffix('%') {
+                Some(n) => n.parse::<f64>().ok()? / 100.0,
+                None => p.parse::<f64>().ok()?,
+            };
+            if !a.is_finite() || !(0.0..=1.0).contains(&a) {
+                return None;
+            }
+            a
+        }
+    };
+    Some((
+        Rgb::new(chan(parts[0])?, chan(parts[1])?, chan(parts[2])?),
+        alpha,
+    ))
+}
+
+/// A number in `[0, 1]`, or `None` for anything else (UNKNOWN, not a default).
+fn lenient_unit<'de, D>(d: D) -> Result<Option<f64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v = Option::<serde_json::Value>::deserialize(d)?;
+    Ok(v.and_then(|v| v.as_f64())
+        .filter(|n| n.is_finite() && (0.0..=1.0).contains(n)))
+}
+
+/// A string, or `None` for anything else.
+fn lenient_string<'de, D>(d: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v = Option::<serde_json::Value>::deserialize(d)?;
+    Ok(v.and_then(|v| v.as_str().map(str::to_owned)))
 }
 
 impl Element {

@@ -447,7 +447,9 @@ use serde::{Deserialize, Serialize};
 
 use super::{unreadable, unrendered, Ancestry, LocateError};
 use crate::element_media::MediaKind;
-use crate::element_snapshot::{intersection, region_contains, Element, ElementSnapshot, Rgb};
+use crate::element_snapshot::{
+    intersection, parse_css_colour, region_contains, Element, ElementSnapshot, Rgb,
+};
 use crate::frame::{Frame, Region};
 use crate::observation::UnknownCode;
 
@@ -694,6 +696,13 @@ pub struct TextOverImageContrast {
     /// a background too near the ink for a coverage to be read, or off the
     /// colour.
     pub glyph_alpha: Option<f64>,
+    /// The composited opacity the producer reported for this text
+    /// (`state.paint.compositedOpacity`), if it did. With a declared glyph
+    /// colour it bounds the ink's coverage, so the best case reads the
+    /// colour at that opacity rather than opaque: a translucent word whose
+    /// pixels show exactly that coverage has one reading, not a bracket.
+    /// `None` is UNKNOWN, never opaque.
+    pub composited_opacity: Option<f64>,
     /// The share of the glyph core within [`GLYPH_COLOUR_TOLERANCE`] of the
     /// alpha blend toward [`Self::glyph_colour`] (0..=1), at least
     /// [`COLOUR_FIT_SHARE`] for any reading.
@@ -1055,8 +1064,18 @@ pub fn texts_over<'a>(
                         // cannot wrap; `2 * overlap` could, for a box near
                         // `u32::MAX` square.
                         let overlap = intersection(ob, tb).map_or(0, area);
-                        area(ob) <= t_area
-                            && !(index.descends(&t.id, &o.id) && overlap >= t_area - overlap)
+                        // A box says little of whose glyphs lie where, so the
+                        // area test only stands for a text whose producer
+                        // reported no opacity. One that did is read pixel by
+                        // pixel against the coverage its ink can reach
+                        // ([`PaintFacts::cap`], in `measure`), whatever the
+                        // size of its box.
+                        let sized = o
+                            .paint
+                            .as_ref()
+                            .is_some_and(|p| p.composited_opacity.is_some())
+                            || area(ob) <= t_area;
+                        sized && !(index.descends(&t.id, &o.id) && overlap >= t_area - overlap)
                     })
             })
             .collect();
@@ -1936,7 +1955,7 @@ fn measured_glyph_colour(a: &Frame, mask: &[(u32, u32, f64)]) -> (Rgb, f64) {
 /// measured over its box's raw difference ([`measured_glyph_colour`]); `None`
 /// when the box shows fewer than `floor` differing pixels.
 fn painter_colour(a: &Frame, b: &Frame, el: &Element, floor: usize) -> Option<Rgb> {
-    el.fg_color.or_else(|| {
+    declared_colour(el).or_else(|| {
         let (px, _) = on_frame(a, el.region()?)?;
         let area = px.2 as usize * px.3 as usize;
         let (raw, _) = diff_mask(a, b, px, None, area, &|_, _, _, _| true)?;
@@ -1962,6 +1981,101 @@ fn median_under_core(b: &Frame, mask: &[(u32, u32, f64)]) -> Rgb {
     Rgb::new(median(|c| c.r), median(|c| c.g), median(|c| c.b))
 }
 
+/// The paint facts of a text element that bear on its glyph reading
+/// ([`paint_facts`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct PaintFacts {
+    /// The colour that paints its glyphs, from `-webkit-text-fill-color`:
+    /// it overrides the element's `color`.
+    fill: Option<Rgb>,
+    /// The most coverage its ink can reach: the producer's composited
+    /// opacity times the fill's alpha, `1.0` for an element that states
+    /// neither (UNKNOWN is never read as a cap below 1).
+    cap: f64,
+    /// The composited opacity the producer reported, if it did.
+    reported: Option<f64>,
+}
+
+impl PaintFacts {
+    const NONE: Self = Self {
+        fill: None,
+        cap: 1.0,
+        reported: None,
+    };
+}
+
+/// The paint facts of `t`, or the Unknown its glyphs cannot be read under.
+/// A fact the producer did not give changes nothing ([`PaintFacts::NONE`]);
+/// one it gave that makes the glyphs something this reading cannot measure
+/// is Unknown, never a pass:
+///
+/// - `background-clip: text`: the glyphs are a window onto the background,
+///   which says nothing of a glyph colour;
+/// - a fully transparent fill: its glyphs paint nothing of their own;
+/// - a fill colour this reading does not understand.
+fn paint_facts(t: &Element) -> Result<PaintFacts, LocateError> {
+    let Some(p) = &t.paint else {
+        return Ok(PaintFacts::NONE);
+    };
+    let id = t.id.as_str();
+    if p.clips_background_to_text() {
+        return Err((
+            UnknownCode::InputMissing,
+            format!(
+                "text '{id}' has `background-clip: text`, so its glyphs are a window onto its \
+                 background and no glyph colour paints them: no contrast was measured"
+            ),
+        ));
+    }
+    let mut cap = 1.0;
+    let mut fill = None;
+    if let Some(f) = p.text_fill_color.as_deref() {
+        let Some((rgb, alpha)) = parse_css_colour(f) else {
+            return Err((
+                UnknownCode::InputMissing,
+                format!(
+                    "text '{id}' reports the text fill colour `{f}`, which was not understood \
+                     as a colour, so no contrast was measured"
+                ),
+            ));
+        };
+        if alpha <= 0.0 {
+            return Err((
+                UnknownCode::InputMissing,
+                format!(
+                    "text '{id}' has a transparent text fill colour (`{f}`): its glyphs paint \
+                     nothing of their own, so no contrast was measured"
+                ),
+            ));
+        }
+        fill = Some(rgb);
+        cap *= alpha;
+    }
+    if let Some(o) = p.composited_opacity {
+        if o <= 0.0 {
+            return Err((
+                UnknownCode::InputMissing,
+                format!(
+                    "text '{id}' reports a composited opacity of 0: it paints nothing, so no \
+                     contrast was measured"
+                ),
+            ));
+        }
+        cap *= o;
+    }
+    Ok(PaintFacts {
+        fill,
+        cap,
+        reported: p.composited_opacity,
+    })
+}
+
+/// The colour an element's glyphs are declared to paint: its text fill colour
+/// where it states a usable one, else its `fg_color`.
+fn declared_colour(el: &Element) -> Option<Rgb> {
+    paint_facts(el).ok().and_then(|f| f.fill).or(el.fg_color)
+}
+
 /// Another glyph-painting text whose box meets the measured one: its widened
 /// buffer bounds, and the colour its glyphs paint (`None`: its box shows too
 /// few differing pixels to paint a mask of its own).
@@ -1974,7 +2088,31 @@ struct Other {
     /// Whether its ink may be all the measured text's glyphs show
     /// ([`TextOverImage::inner`]).
     inner: bool,
+    /// The most coverage its ink can reach, from its paint facts
+    /// ([`PaintFacts::cap`]); `1.0` when it states none.
+    cap: f64,
 }
+
+impl Other {
+    /// Whether this text's ink can have painted a pixel that frame A shows
+    /// at coverage `coverage(pa, pb, oc)` of its colour `oc`: it cannot when
+    /// the producer reported a cap on its ink ([`PaintFacts::cap`]) and the
+    /// pixel is covered by more than that. A pixel whose colour sits too near
+    /// the background to read a coverage from is never ruled out.
+    fn may_reach(&self, oc: Rgb, pa: Rgb, pb: Rgb) -> bool {
+        self.cap >= 1.0
+            || dist2(oc, pb) < CAP_MIN_SPAN2
+            || coverage(pa, pb, oc) <= self.cap + CAP_SLACK
+    }
+}
+
+/// How far past a producer-reported opacity a pixel's measured coverage may
+/// lie before the text is read as not having painted it (8-bit rounding).
+const CAP_SLACK: f64 = 0.1;
+/// The squared distance between a colour and its background under which a
+/// coverage cannot be read to [`CAP_SLACK`] (rounding is half a unit per
+/// channel): a span of 64 units keeps it near 1%.
+const CAP_MIN_SPAN2: f64 = 64.0 * 64.0;
 
 /// Measure one text element over one image on the frame pair `(a, b)`, which
 /// the caller has already paired ([`pair_frames`]) and registered over the
@@ -2006,6 +2144,7 @@ pub fn measure(
             pair.image.id
         ))
     };
+    let facts = paint_facts(pair.text)?;
     let text_box = pair.text.region().ok_or_else(|| over_frame("the box"))?;
     let (over_px, in_frame) = on_frame(a, pair.css).ok_or_else(|| over_frame("the overlap"))?;
     let (box_px, _) = on_frame(a, text_box).ok_or_else(|| over_frame("the box"))?;
@@ -2036,6 +2175,7 @@ pub fn measure(
                 colour,
                 contains: region_contains(ob, text_box),
                 inner,
+                cap: paint_facts(o).map_or(1.0, |f| f.cap),
             })
         })
         .collect();
@@ -2068,7 +2208,7 @@ pub fn measure(
     // that never covers a whole pixel renders a more extreme ink, on the ray
     // from the background through that colour. The ray's far end (`beyond`)
     // bounds the ink.
-    let (glyph_colour, source, colour_conf, beyond) = match pair.text.fg_color {
+    let (glyph_colour, source, colour_conf, beyond) = match facts.fill.or(pair.text.fg_color) {
         Some(fg) => (fg, GlyphColourSource::Declared, 1.0, None),
         None => {
             let (raw, _) = diff_mask(a, b, box_px, None, area, &|x, y, _, _| !in_another(x, y))
@@ -2206,6 +2346,7 @@ pub fn measure(
             o.colour.is_some_and(|oc| {
                 inside(o.px, x as i64, y as i64)
                     && (dist2(oc, c) <= tol2 || residual(pa, pb, oc) <= tol2)
+                    && o.may_reach(oc, pa, pb)
             })
         })
     };
@@ -2239,6 +2380,7 @@ pub fn measure(
                 && o.colour.is_some_and(|oc| {
                     inside(o.px, x as i64, y as i64)
                         && (dist2(oc, c) <= tol2 || residual(pa, pb, oc) <= tol2)
+                        && o.may_reach(oc, pa, pb)
                 })
         })
     };
@@ -2540,9 +2682,32 @@ pub fn measure(
     let lg = luminance(c);
     let hairline_ink = beyond.filter(|_| !whole);
     let far = hairline_ink.map(luminance);
+    // A DECLARED colour carries no opacity, so the best case read it opaque.
+    // The producer's composited opacity and fill alpha bound the ink's
+    // coverage (`facts.cap`), so the best case reads the colour at that cap:
+    // a translucent word whose pixels show exactly that coverage reads one
+    // ratio in both cases. A measured colour is already what rendered, so
+    // no cap applies to it.
+    //
+    // A producer's cap that the pixels contradict (a stroke shown covered
+    // well past it: another layer, a stale fact) is not trusted: the
+    // bracket stays as wide as with no fact.
+    let peak = mask
+        .iter()
+        .map(|(x, y, _)| cov_grid[cell(*x, *y)] as f64)
+        .fold(0.0, f64::max);
+    let cap = match source {
+        GlyphColourSource::Declared if peak <= facts.cap + CAP_SLACK => facts.cap,
+        _ => 1.0,
+    };
+    let opacity_used = (cap < 1.0).then_some(facts.reported).flatten();
     let best = |pb: Rgb| {
         let lb = luminance(pb);
-        let r = contrast(lg, lb);
+        let r = if cap < 1.0 {
+            contrast(luminance(blend(pb, c, cap)), lb)
+        } else {
+            contrast(lg, lb)
+        };
         far.map_or(r, |lf| r.max(contrast(lf, lb)))
     };
     let rendered = |pa: Rgb, pb: Rgb| contrast(luminance(pa), luminance(pb));
@@ -2693,6 +2858,7 @@ pub fn measure(
         hairline_ink,
         ink_range: [ink.lo, ink.hi].map(|v| Rgb::new(v[0], v[1], v[2])),
         glyph_alpha: nearest_rank(&alphas, percentile),
+        composited_opacity: opacity_used,
         colour_fit: fit,
         sampled_px: sampled as u64,
         faint_px: faint as u64,
