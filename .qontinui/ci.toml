@@ -100,9 +100,11 @@
 #    which this lane does not have. Note candidate-ci.yml already
 #    records that this check "is empty off a PR (would fail)".
 #
-# 5. publish.yml, publish-rust.yml, release-please.yml — tag/release lanes, not
-#    PR gates. Out of scope for a parity mirror of the GATES, and they carry
-#    registry credentials this lane must never see.
+# 5. publish.yml, release-please.yml — tag/release lanes, not PR gates. Out
+#    of scope for a parity mirror of the GATES, and they carry registry and
+#    App credentials this lane must never see. (The Rust crates are not
+#    published: the crates.io lane, publish-rust.yml, was retired 2026-12-02,
+#    coord finding 42793afc.)
 #
 # 6. THIS LANE EMITS NO JUnit FOR THIS REPO, and that has a downstream cost
 #    worth stating rather than discovering. rust-ci.yml's test step is plain
@@ -123,10 +125,10 @@
 #           taiki-e/install-action step, since nextest is not preinstalled;
 #      iii. an ingest step POSTing the JUnit to /coord/test-results/ingest —
 #           which needs the COORD_INGEST_TOKEN repo secret. **qontinui-schemas
-#           does not have that secret** (`gh secret list` shows only the two
-#           RELEASE_PLEASE_* keys once the expired crates.io token is deleted —
-#           crates publish via trusted publishing; coord has
-#           COORD_INGEST_TOKEN).
+#           does not have that secret** (`gh secret list` read 2026-12-03
+#           showed only the two RELEASE_PLEASE_* keys plus a CRATES_IO_TOKEN
+#           that nothing reads since the crates.io publish was retired;
+#           coord has COORD_INGEST_TOKEN).
 #           Emitting JUnit that nothing ingests would leave Tier-7 exactly as
 #           closed as it is now, so (iii) is the load-bearing step and it is
 #           gated on an operator-held credential, not on code.

@@ -28,14 +28,11 @@ name: Rust CI
 #     coord ingests a real baseline. This is not specific to `check-drift` —
 #     the baseline table is keyed per repo and workflow name, so it applies
 #     to every push-triggered gate here, this one included.
-#   workflow_call: lets publish-rust.yml (F2 hard gate, per
-#     qontinui-dev-notes/rust-release-engineering) reuse this job and
-#     require it green for the tagged commit before publishing, and lets
-#     candidate-ci.yml run it on coord's merge-candidate refs. The `route`
-#     job below may move the Linux `rust-ci` job onto the self-hosted pool
-#     for candidate-ci.yml and for this file's own push / dispatch /
-#     same-repo pull_request runs — never for publish-rust.yml, and never
-#     for a fork pull_request.
+#   workflow_call: lets candidate-ci.yml run it on coord's merge-candidate
+#     refs. The `route` job below may move the Linux `rust-ci` job onto the
+#     self-hosted pool for candidate-ci.yml and for this file's own push /
+#     dispatch / same-repo pull_request runs — never for any other caller,
+#     and never for a fork pull_request.
 
 on:
   pull_request:
@@ -63,6 +60,8 @@ on:
       # its only validator: a data-only edit must still run it on main.
       - "fleet-nouns.toml"
       - ".github/scripts/fleet-nouns-portability.*"
+      - ".github/scripts/ci-cache-slot.sh"
+      - ".github/scripts/ci-cache-slot-test.sh"
       # The ledger envelope's cross-engine checker and its pinned dependencies
       # (the ledger-envelope-engines job). `*` does not cross `/`, so the
       # lockfile directory needs its own entry.
@@ -106,14 +105,13 @@ jobs:
   # question, and the router's SATURATED / STALLED overflow under `auto` is
   # what bounds it; the forced `self-hosted` lane gives that overflow up.
   #
-  # The CALLER is checked as well as the event. publish-rust.yml calls this
-  # workflow as the gate before a crates.io upload, and that run stays on the
-  # hosted floor. So this job's `if:` and rust-ci's `runs-on` admit two
-  # workflow files only: this one and candidate-ci.yml. In a called workflow
-  # the github context belongs to the caller, so `github.workflow_ref` names
-  # the CALLER's file: publish-rust.yml, and any caller added later, match
-  # neither and stay hosted. The allow-list is spelled twice (here and in
-  # rust-ci's `runs-on`); change both together.
+  # The CALLER is checked as well as the event. This job's `if:` and
+  # rust-ci's `runs-on` admit two workflow files only: this one and
+  # candidate-ci.yml. In a called workflow the github context belongs to the
+  # caller, so `github.workflow_ref` names the CALLER's file: any caller
+  # added later matches neither and stays on the hosted floor. The
+  # allow-list is spelled twice (here and in rust-ci's `runs-on`); change
+  # both together.
   #
   # The decision is the fleet's route-with-a-hosted-floor router, a VERBATIM
   # copy of qontinui-claude-config `scripts/route-ci-lane.py` (blob c67b16e7).
@@ -151,8 +149,8 @@ jobs:
   # workflow's jobs may not exceed the caller's grant, GitHub checks that at
   # STARTUP even for a job whose `if:` can never fire, and this repo's default
   # token is read-only (`actions: none`). An `actions: read` here would turn
-  # every candidate-ci.yml and publish-rust.yml run into a startup_failure
-  # unless both callers granted it (qontinui-coord's candidate-ci.yml records
+  # every candidate-ci.yml run into a startup_failure
+  # unless that caller granted it (qontinui-coord's candidate-ci.yml records
   # that outage). The router does not need it: this repo is public, and the
   # runs and jobs listings it reads are public resources, readable without
   # the permission. Should the repo go private and the listing be refused,
@@ -225,12 +223,12 @@ jobs:
     # whose caller is this file or candidate-ci.yml (the allow-list in
     # `route`'s `if:`), when the lane is forced `self-hosted` or `route` said
     # so under `auto` (its `labels` output). Everything else is the hosted
-    # floor: a fork pull_request, any re-run, publish-rust.yml, the `hosted`/unset
-    # lane, and a route job that produced nothing. The check name stays
-    # `rust-ci` (`rust-ci / rust-ci` under candidate-ci.yml): it is the job
-    # id, not the pool, and it is a required context. The pool label set is
-    # spelled twice (here and in `route`'s --self-hosted-labels); change both
-    # together.
+    # floor: a fork pull_request, any re-run, any other caller, the
+    # `hosted`/unset lane, and a route job that produced nothing. The check
+    # name stays `rust-ci` (`rust-ci / rust-ci` under candidate-ci.yml): it
+    # is the job id, not the pool, and it is a required context. The pool
+    # label set is spelled twice (here and in `route`'s --self-hosted-labels);
+    # change both together.
     # coord-pools: [self-hosted, Linux, X64, ram-16g] | [ubuntu-latest]
     runs-on: ${{ fromJSON((github.run_attempt == 1 && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.SCHEMAS_CI_LINUX_LANE == 'self-hosted' && (contains(github.workflow_ref, '/.github/workflows/rust-ci.yml@') || contains(github.workflow_ref, '/.github/workflows/candidate-ci.yml@')) && '["self-hosted","Linux","X64","ram-16g"]') || (github.run_attempt == 1 && needs.route.outputs.labels) || '["ubuntu-latest"]') }}
     # A backstop for a hang: hosted runs take 3-7 min and a warm pool run about
@@ -252,7 +250,7 @@ jobs:
     # self-hosted (no hosted overflow) merge candidates queue behind those dead
     # runs. Job-level, not workflow-level, because this file is also a
     # workflow_call callee. Scoped to a FIRST-ATTEMPT pull_request run ON
-    # PURPOSE: every other run (push, dispatch, both workflow_call callers,
+    # PURPOSE: every other run (push, dispatch, the workflow_call caller,
     # whose event is the caller's, and any re-run) gets a group unique to that
     # run and attempt, so nothing outside a PR is ever cancelled or serialized,
     # and re-running a superseded head can never cancel the current head's
@@ -270,6 +268,14 @@ jobs:
         with:
           persist-credentials: false
 
+      # The persistent-cache slot pool the next step draws from: selection,
+      # eviction, the legacy per-registration reap and the lock's lifetime,
+      # over a fixture tree; and that no workflow keys a persistent path by
+      # RUNNER_NAME again. Seconds, no network, Linux only (flock).
+      - name: CI cache slot pool tests
+        shell: bash
+        run: bash .github/scripts/ci-cache-slot-test.sh
+
       # SELF-HOSTED ONLY (`route` put this job on the pool). What a hosted VM
       # hands every job and a persistent, shared host has to be told:
       #
@@ -277,14 +283,14 @@ jobs:
       #      runs as ONE account with ONE home, so both move under $RUNNER_TEMP,
       #      which the runner empties per job. CARGO_HOME stays on the
       #      account's persistent registry cache, which cargo locks itself.
-      #   2. A rustup of the registration's own. dtolnay/rust-toolchain below
+      #   2. A rustup of the slot's own. dtolnay/rust-toolchain below
       #      runs `rustup default <toolchain>`: on the account's shared
       #      RUSTUP_HOME that rewrites the default every other job on the host
       #      falls back to (it reads 1.95.0 on nawa), and an in-place `stable`
-      #      update could swap the compiler under a concurrent job. One
-      #      registration runs one job at a time, so a RUSTUP_HOME per
-      #      registration has neither problem. It downloads the pinned toolchain
-      #      (rust-toolchain.toml) once per registration and per pin bump.
+      #      update could swap the compiler under a concurrent job. A slot
+      #      (item 4) is flock-held by one job at a time, so a RUSTUP_HOME per
+      #      slot has neither problem. It downloads the pinned toolchain
+      #      (rust-toolchain.toml) once per slot and per pin bump.
       #   3. A memory-derived compile cap. cargo's default parallelism is nproc
       #      (128 on nawa), a memory spike no unit cap survives.
       #      CARGO_BUILD_JOBS is the smallest of MemTotal and every cgroup
@@ -293,18 +299,38 @@ jobs:
       #      concurrency regime does not change with the machine it lands on.
       #   4. A warm, persistent target. actions/checkout cleans with `git clean
       #      -ffdx`, which deletes ./target every job, so the target lives
-      #      under the account's home, ONE per registration, and ./target is a
-      #      symlink to it: the clean removes the link, never the tree behind
-      #      it. `/target/` in .gitignore does not match a symlink, hence the
-      #      info/exclude line. Bounded: over 40 GiB used, under 60 GiB free on
-      #      its filesystem, or either reading unavailable, it starts cold.
+      #      under the account's home, in a slot of a fixed pool
+      #      (.github/scripts/ci-cache-slot.sh: K slots, default 2 here, as in
+      #      qontinui-runner: B/2 = 12 GiB per entry, where 4 slots would
+      #      leave B/4; tune with repo var CI_CACHE_SLOTS after measuring a
+      #      warm slot. The root's total is bounded by B, default 24 GiB, repo
+      #      var CI_CACHE_BUDGET_GIB), and ./target is a symlink to it: the
+      #      clean removes the link, never the tree behind it. A slot is
+      #      flock-held for the whole job; with every slot held the job builds
+      #      cold under $RUNNER_TEMP. It used to be ONE per registration, which
+      #      an org-wide pool multiplied without bound (plan
+      #      2026-11-04-devops-ci-persistent-target-caches-keyed-per-registration-grow-without-bound-on-the-org-pool),
+      #      so the helper also reaps those legacy per-registration dirs.
+      #      `/target/` in .gitignore does not match a symlink, hence the
+      #      info/exclude line. Bounded: over min(40 GiB, B/K) used, or either
+      #      reading unavailable, it starts cold; over B in total, or under
+      #      60 GiB free on its filesystem, other unlocked slots are evicted
+      #      first, then this job's target.
       - name: "Self-hosted: job-local HOME, rustup, compile caps and the persistent target"
         if: runner.environment == 'self-hosted'
         shell: bash
+        env:
+          CI_CACHE_SLOTS: ${{ vars.CI_CACHE_SLOTS || '2' }}
+          CI_CACHE_BUDGET_GIB: ${{ vars.CI_CACHE_BUDGET_GIB }}
         run: |
           set -euo pipefail
 
-          state="$HOME/.cache/qontinui-schemas-ci/$RUNNER_NAME"
+          command -v flock >/dev/null || { echo "::error title=self-hosted host not provisioned::runner '$RUNNER_NAME' lacks: flock (util-linux). The HOST is at fault, not this change."; exit 1; }
+          # shellcheck source=/dev/null
+          . .github/scripts/ci-cache-slot.sh
+          ci_cache_slot_select --root "$HOME/.cache/qontinui-schemas-ci" \
+            --budget-gib 24 --entry-bound-gib 40 --floor-gib 60 --entry target
+          state="$CI_CACHE_STATE_DIR"
           job_home="$RUNNER_TEMP/home"
           mkdir -p "$state/rustup" "$job_home" "$RUNNER_TEMP/tmp"
           {
@@ -336,30 +362,17 @@ jobs:
           } >> "$GITHUB_ENV"
           echo "memory budget $((budget_kb / 1048576)) GiB, nproc $cpus -> CARGO_BUILD_JOBS=$jobs RUST_TEST_THREADS=$threads"
 
-          cache="$state/target"
-          mkdir -p "$cache"
-          if ! used_kb=$(du -sk "$cache" 2>/dev/null | cut -f1) || [ -z "$used_kb" ]; then
-            echo "::notice title=persistent target reset::du could not read $cache: starting cold"
-            chmod -R u+rwX "${cache:?}" 2>/dev/null || true
-            rm -rf "${cache:?}"
-            mkdir -p "$cache"
-            used_kb=0
-          fi
-          free_kb=$(df -Pk "$cache" 2>/dev/null | awk 'NR == 2 {print $4}') || true
-          case "$free_kb" in ''|*[!0-9]*) free_kb=0 ;; esac
-          if [ "$used_kb" -gt $((40 * 1048576)) ] || [ "$free_kb" -lt $((60 * 1048576)) ]; then
-            echo "::notice title=persistent target reset::$((used_kb / 1048576)) GiB used, $((free_kb / 1048576)) GiB free on its filesystem: starting cold"
-            chmod -R u+rwX "${cache:?}" 2>/dev/null || true
-            rm -rf "${cache:?}"
-            mkdir -p "$cache"
-            used_kb=0
-          fi
+          # ci_cache_slot_select already bounded it (unreadable, over its
+          # bound, under the free-space floor, or free space unreadable: cold)
+          # and created it.
+          cache="$CI_CACHE_ENTRY_DIR"
+          used_kb="$CI_CACHE_ENTRY_USED_KB"
           if [ -e target ] && [ ! -L target ]; then rm -rf target; fi
           ln -sfn "$cache" target
           exclude="$(git rev-parse --git-path info/exclude)"
           mkdir -p "$(dirname "$exclude")"
           grep -qx '/target' "$exclude" 2>/dev/null || echo '/target' >> "$exclude"
-          echo "target -> $cache ($((used_kb / 1048576)) GiB already built); RUSTUP_HOME -> $state/rustup"
+          echo "target -> $cache ($((used_kb / 1048576)) GiB already built); RUSTUP_HOME -> $state/rustup ($CI_CACHE_SLOT)"
 
       # rust-toolchain.toml pins this; keep every `toolchain:` line in step.
       - uses: dtolnay/rust-toolchain@master
@@ -623,10 +636,11 @@ jobs:
     #
     # SKIPPED ON MERGE-CANDIDATE REFS. Candidate CI is what the self-hosted
     # routing exists to keep off the shared hosted queue, so this job does not
-    # add a hosted slot there. It does not take coord's land wait off the
-    # hosted queue on its own: ci-exec-windows (windows-latest) still runs on
-    # every candidate. The PR's own run is where this proof is made; a merge
-    # candidate carries the same tree rebased.
+    # add a hosted slot there. The Windows leg follows the same rule:
+    # ci-exec-windows is skipped on merge-candidate refs too, so a candidate
+    # does not wait on a hosted windows-latest slot either (that job's comment
+    # has the measurement). The PR's own run is where this proof is made; a
+    # merge candidate carries the same tree rebased.
     # Under candidate-ci.yml (workflow_call) `github.ref` is the caller's, so
     # the candidate ref is what this reads.
     if: ${{ !startsWith(github.ref, 'refs/heads/merge-candidate') }}
@@ -798,12 +812,35 @@ jobs:
     # desktop lane is mostly Windows — and its tests carry Windows-only arms
     # (the `cmd.exe /C` shim fallback, drive-letter path gates, `.exe` tool
     # resolution). Before the executor moved here those tests ran on the
-    # runner's windows-latest leg; this job keeps that coverage.
+    # runner's windows-latest leg; this job keeps that coverage on every run
+    # except a merge candidate: pull requests, pushes to main, dispatch, and
+    # publish-rust.yml's verify-ci gate before a crates.io upload.
+    #
+    # SKIPPED ON MERGE-CANDIDATE REFS, for provisioning-env-e2e-linux's reason.
+    # coord's candidate verdict waits on every check row on the candidate head,
+    # so while this job ran there, a candidate waited on a hosted windows-latest
+    # slot no required context names: median queue 33.7 min (max 84.1), the
+    # last job to finish in 7 of 8 candidates, run wall 36.6 min against 5.8
+    # without it. The PR's own run is where the Windows proof is made; a merge
+    # candidate carries the same tree rebased. The trade this accepts: a
+    # Windows-only break that appears only together with commits main gained
+    # after the PR's own run is no longer caught before the land; main's push
+    # run catches it after, as a red main, when the landing commit touches a
+    # push `paths:` entry (the job's code does). One touching only
+    # .gitattributes, rust-toolchain.toml or
+    # .github/scripts/ci-exec-lib-test-binary.awk surfaces it on whichever
+    # comes first: a PR run started after the land, or the next main push
+    # that touches a `paths:` entry. provisioning-env-e2e-linux and
+    # ledger-envelope-engines accept the same trade. A skipped row passes
+    # coord's check classification, and no job `needs:` this one, so nothing
+    # else is skipped with it. Under candidate-ci.yml (workflow_call)
+    # `github.ref` is the caller's, so the candidate ref is what this reads.
     #
     # NOT mirrored in .qontinui/ci.toml: that manifest is v1, whose one job
     # runs on any OS, so it cannot pin a Windows leg. A v2 `os = "windows"`
     # job can, once this repo's manifest moves to v2. The provisioning env e2e
     # below is not mirrored for that reason and for provisioning-env-e2e-linux's.
+    if: ${{ !startsWith(github.ref, 'refs/heads/merge-candidate') }}
     runs-on: windows-latest
     # A hung cargo would otherwise run to the 360-min default. The new steps
     # below carry their own bounds (setup-python 3, setup-node 3, the e2e 5);
@@ -829,7 +866,9 @@ jobs:
       # The provisioning env e2e's Windows leg; provisioning-env-e2e-linux says
       # what it proves. Windows is where the allowlist has the most to get right
       # (SystemRoot, APPDATA, LOCALAPPDATA, ComSpec, PATHEXT, compared
-      # case-insensitively), and the leg has no pool, so it always runs.
+      # case-insensitively), and the leg has no pool, so it runs whenever this
+      # job does: everywhere but merge-candidate refs, the publish gate
+      # included. It is skipped on merge-candidate refs with the job.
       - uses: actions/setup-python@v5
         timeout-minutes: 3
         with:

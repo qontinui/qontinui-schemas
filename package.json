@@ -94,7 +94,7 @@
     "clean": "cd ts && npm run clean"
   },
   "author": "Joshua Spinak",
-  "license": "AGPL-3.0-or-later",
+  "license": "(AGPL-3.0-or-later AND MIT)",
   "devDependencies": {
     "json-schema-to-typescript": "15.0.4",
     "prettier": "3.9.6"

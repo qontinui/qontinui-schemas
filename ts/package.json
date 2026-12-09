@@ -1,6 +1,6 @@
 {
   "name": "@qontinui/shared-types",
-  "version": "3.1.0",
+  "version": "4.0.0",
   "description": "Shared TypeScript types for the Qontinui ecosystem",
   "type": "module",
   "main": "./dist/index.js",
@@ -128,7 +128,7 @@
     "typescript"
   ],
   "author": "Joshua Spinak",
-  "license": "AGPL-3.0-or-later",
+  "license": "(AGPL-3.0-or-later AND MIT)",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/qontinui/qontinui-schemas.git",

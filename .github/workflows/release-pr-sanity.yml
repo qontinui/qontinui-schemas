@@ -26,10 +26,6 @@ name: release-pr-sanity
 # `2026-09-07-coord-release-please-prs-must-land-without-sha-rewrite` in
 # qontinui-dev-notes).
 #
-# It also fails the release PR when qontinui-types goes up a major and
-# runner-client's minor did not move (CONTRIBUTING.md, "On a qontinui-types
-# MAJOR, give runner-client a real version too"). See the script's header.
-#
 # Scoped to release-please's head branches by a job-level `if:` rather than a
 # trigger filter: `pull_request` has no head-branch filter, and skipping the job
 # (rather than never registering it) keeps the check name stable on every PR.
@@ -56,7 +52,7 @@ jobs:
           # `git show`; a shallow PR checkout does not carry the base.
           fetch-depth: 0
 
-      - name: Every expected release exists, and the proposed versions obey the major rule
+      - name: Every expected release exists
         env:
           GH_TOKEN: ${{ github.token }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
