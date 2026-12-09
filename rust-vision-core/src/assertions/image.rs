@@ -954,9 +954,13 @@ fn text_over_image(
                 )
             })
             .unwrap_or_default();
+        let opacity = r
+            .composited_opacity
+            .map(|o| format!(" at its reported composited opacity {:.0}%", o * 100.0))
+            .unwrap_or_default();
         format!(
             "p{} {:.2}:1, minimum {:.2}:1 over {} glyph pixel(s) against its {} glyph colour \
-             rgb({},{},{}){hairline}",
+             rgb({},{},{}){opacity}{hairline}",
             r.percentile,
             r.percentile_ratio,
             r.min_ratio,

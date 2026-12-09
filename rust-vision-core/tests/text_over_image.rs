@@ -4777,3 +4777,341 @@ fn a_producer_unknown_text_contrast_keeps_its_unknown_and_counts_dropped_rows() 
     assert_eq!(dropped_dim(tc), Some(6), "{:?}", tc.provenance().coverage);
     assert_eq!(source_dropped(tc), serde_json::json!(6));
 }
+
+// ---------------------------------------------------------------- paint facts
+//
+// Plan 2026-11-02-text-over-image-contrast-cannot-see-what-the-snapshot-left-out,
+// Phase 4 item 2: the producer's `state.paint` (compositedOpacity,
+// textFillColor, backgroundClip), carried on `Element::paint`.
+
+/// `el` with the paint facts a snapshot's `state.paint` would carry, parsed
+/// off the wire shape so the JSON names are under test as well.
+fn with_paint(mut el: Element, paint: serde_json::Value) -> Element {
+    el.paint = Some(serde_json::from_value(paint).expect("paint parses"));
+    el
+}
+
+/// A white label over grey `bg` at `alpha`, its stems the only ink, with the
+/// label carrying `paint` when given. `min` is the assertion's threshold.
+fn painted_label(
+    bg: u8,
+    alpha: f64,
+    paint: Option<serde_json::Value>,
+    min: f64,
+) -> (AssertionResult, Case) {
+    let (w, h) = (300u32, 100u32);
+    let glyphs = stems(20, 40, 8, 14);
+    let (a, b) = graded((w, h), bg, &glyphs, |_| white_at(bg, alpha));
+    let label = white_text("label", region_at(10, 30, 180, 34));
+    let label = match paint {
+        Some(p) => with_paint(label, p),
+        None => label,
+    };
+    let c = Case {
+        a,
+        b,
+        snap: ElementSnapshot {
+            elements: vec![hero(region_at(0, 0, w, h)), label],
+            ..Default::default()
+        },
+    };
+    let r = c.assert_with(Some(&c.b), Some(min), None);
+    (r, c)
+}
+
+/// A word at 40% over grey 100 shows 2.37:1. Its colour carries no opacity, so
+/// without the producer's fact opaque white (5.9:1) is as likely as a
+/// translucent one: Unknown at 4.5. With the composited opacity the ink's
+/// coverage is bounded and the pixels show exactly that coverage, so the
+/// bracket collapses to the measured ratio: a measured FAILURE at 4.5 whose
+/// two cases agree, and a pass at 2.0.
+#[test]
+fn a_reported_opacity_collapses_the_translucent_bracket() {
+    let (r, c) = painted_label(100, 0.4, None, 4.5);
+    assert_eq!(r.outcome, AssertionOutcome::Unknown, "{:?}", r.detail);
+    let v = c.reading();
+    assert!(v.percentile_ratio > 5.0, "{v:?}");
+    assert_eq!(v.composited_opacity, None);
+
+    let paint = serde_json::json!({ "compositedOpacity": 0.4 });
+    let (r, c) = painted_label(100, 0.4, Some(paint.clone()), 4.5);
+    assert_eq!(r.outcome, AssertionOutcome::Failed, "{:?}", r.detail);
+    assert!(
+        r.detail
+            .as_deref()
+            .unwrap()
+            .contains("composited opacity 40%"),
+        "{:?}",
+        r.detail
+    );
+    let v = c.reading();
+    assert_eq!(v.composited_opacity, Some(0.4), "{v:?}");
+    let shown = wcag_contrast(
+        Rgb::new(white_at(100, 0.4), white_at(100, 0.4), white_at(100, 0.4)),
+        Rgb::new(100, 100, 100),
+    );
+    assert!((v.percentile_ratio - shown).abs() < 0.05, "{v:?}");
+    assert!(
+        (v.percentile_ratio_worst_case - shown).abs() < 0.05,
+        "one reading, not a bracket: {v:?}"
+    );
+
+    // The measured ratio is a real one: it passes a threshold it reaches.
+    let (r, _) = painted_label(100, 0.4, Some(paint), 2.0);
+    assert_eq!(r.outcome, AssertionOutcome::Passed, "{:?}", r.detail);
+}
+
+/// The opacity bounds what the ink can show; it does not explain a glyph
+/// fainter than it. A 20% word under a reported 40% opacity may be a hairline
+/// face: the best case is the 40% reading, the worst the 20% one, and 2.0
+/// falls between them. An opacity of 1 explains nothing about a faint word.
+#[test]
+fn a_reported_opacity_does_not_excuse_a_glyph_fainter_than_it() {
+    let (r, c) = painted_label(
+        100,
+        0.2,
+        Some(serde_json::json!({"compositedOpacity": 0.4})),
+        2.0,
+    );
+    assert_eq!(r.outcome, AssertionOutcome::Unknown, "{:?}", r.detail);
+    let v = c.reading();
+    let at = |alpha: f64| {
+        let g = white_at(100, alpha);
+        wcag_contrast(Rgb::new(g, g, g), Rgb::new(100, 100, 100))
+    };
+    assert!((v.percentile_ratio - at(0.4)).abs() < 0.05, "{v:?}");
+    assert!(
+        (v.percentile_ratio_worst_case - at(0.2)).abs() < 0.05,
+        "{v:?}"
+    );
+
+    let (r, _) = painted_label(
+        100,
+        0.4,
+        Some(serde_json::json!({"compositedOpacity": 1})),
+        4.5,
+    );
+    assert_eq!(r.outcome, AssertionOutcome::Unknown, "{:?}", r.detail);
+}
+
+/// A text-fill colour overrides `color`; its alpha bounds the ink like an
+/// opacity. `rgba(255,255,255,0.4)` collapses the 40% word as the opacity
+/// does, and an opaque fill changes nothing.
+#[test]
+fn a_translucent_text_fill_bounds_the_ink_like_an_opacity() {
+    let fill = |s: &str| Some(serde_json::json!({ "textFillColor": s }));
+    let (r, _) = painted_label(100, 0.4, fill("rgba(255, 255, 255, 0.4)"), 4.5);
+    assert_eq!(r.outcome, AssertionOutcome::Failed, "{:?}", r.detail);
+    let (r, _) = painted_label(100, 0.4, fill("rgb(255, 255, 255)"), 4.5);
+    assert_eq!(r.outcome, AssertionOutcome::Unknown, "{:?}", r.detail);
+}
+
+/// `background-clip: text`, a transparent fill and a fill nobody understands
+/// are glyphs this reading cannot measure: Unknown, though the same opaque
+/// stems pass without the fact. Never a measured pass.
+#[test]
+fn clipped_transparent_or_unreadable_fills_are_unknown_not_a_pass() {
+    let (r, _) = painted_label(40, 1.0, None, 4.5);
+    assert_eq!(r.outcome, AssertionOutcome::Passed, "{:?}", r.detail);
+    for (paint, says) in [
+        (
+            serde_json::json!({"backgroundClip": "text"}),
+            "background-clip: text",
+        ),
+        (
+            serde_json::json!({"backgroundClip": "border-box, text"}),
+            "background-clip: text",
+        ),
+        (
+            serde_json::json!({"textFillColor": "rgba(0, 0, 0, 0)"}),
+            "transparent",
+        ),
+        (
+            serde_json::json!({"textFillColor": "transparent"}),
+            "transparent",
+        ),
+        (
+            serde_json::json!({"textFillColor": "currentcolor"}),
+            "not understood",
+        ),
+        (serde_json::json!({"compositedOpacity": 0}), "opacity of 0"),
+    ] {
+        let (r, _) = painted_label(40, 1.0, Some(paint.clone()), 4.5);
+        assert_eq!(
+            r.outcome,
+            AssertionOutcome::Unknown,
+            "{paint}: {:?}",
+            r.detail
+        );
+        let d = r.detail.as_deref().unwrap();
+        assert!(d.contains(says), "{paint}: {d}");
+    }
+    // `background-clip: border-box` is the default and says nothing.
+    let (r, _) = painted_label(
+        40,
+        1.0,
+        Some(serde_json::json!({"backgroundClip": "border-box"})),
+        4.5,
+    );
+    assert_eq!(r.outcome, AssertionOutcome::Passed, "{:?}", r.detail);
+}
+
+/// The wire shape: absent paint is UNKNOWN (`None`), a field of the wrong
+/// type or out of range is read as not given rather than refusing the
+/// snapshot, and a stated one round-trips under the SDK's names.
+#[test]
+fn paint_facts_parse_leniently_from_the_wire() {
+    let el: Element = serde_json::from_value(serde_json::json!({"id": "t"})).unwrap();
+    assert!(el.paint.is_none());
+    let el: Element = serde_json::from_value(serde_json::json!({
+        "id": "t",
+        "paint": {"compositedOpacity": "0.5", "textFillColor": 7, "backgroundClip": "text"}
+    }))
+    .unwrap();
+    let p = el.paint.unwrap();
+    assert_eq!(p.composited_opacity, None);
+    assert_eq!(p.text_fill_color, None);
+    assert!(p.clips_background_to_text());
+    let el: Element = serde_json::from_value(serde_json::json!({
+        "id": "t", "paint": {"compositedOpacity": 1.5}
+    }))
+    .unwrap();
+    assert_eq!(el.paint.unwrap().composited_opacity, None);
+    let el: Element = serde_json::from_value(serde_json::json!({
+        "id": "t", "paint": {"compositedOpacity": 0.2, "textFillColor": "rgb(1, 2, 3)"}
+    }))
+    .unwrap();
+    let back = serde_json::to_value(&el).unwrap();
+    assert_eq!(back["paint"]["compositedOpacity"], 0.2);
+    assert_eq!(back["paint"]["textFillColor"], "rgb(1, 2, 3)");
+}
+
+/// The analyzer's reading of text `id` over the hero, `None` when it was not
+/// measured (Unknown) — the question these cases ask of one text among two.
+fn reads(c: &Case, id: &str) -> Option<TextOverImageContrast> {
+    hero_value(c)
+        .value()
+        .and_then(|v| v.iter().find(|x| x.element == id).cloned())
+}
+
+/// An inner text whose ink the producer bounds by an opacity cannot have
+/// painted a pixel covered more than that. `p` (opaque white) holds its
+/// stems inside `q`'s smaller box, same colour: without a fact every pixel
+/// may be `q`'s, `p` shows nothing of its own, and it is Unknown. With `q` at
+/// a reported 40% the opaque pixels are `p`'s own.
+#[test]
+fn an_inner_texts_opacity_cap_hands_the_pixels_it_cannot_reach_back() {
+    let (w, h) = (300u32, 100u32);
+    let glyphs = stems(40, 40, 8, 14);
+    let (a, b) = graded((w, h), 40, &glyphs, |_| 255);
+    let p = white_text("p", region_at(10, 30, 260, 34));
+    let q = |paint: Option<serde_json::Value>| {
+        let q = white_text("q", region_at(30, 35, 120, 24));
+        match paint {
+            Some(x) => with_paint(q, x),
+            None => q,
+        }
+    };
+    let run = |q: Element| Case {
+        a: a.clone(),
+        b: b.clone(),
+        snap: ElementSnapshot {
+            elements: vec![hero(region_at(0, 0, w, h)), p.clone(), q],
+            ..Default::default()
+        },
+    };
+    let c = run(q(None));
+    assert!(reads(&c, "p").is_none(), "p shows nothing apart from q");
+    let r = c.assert_aa();
+    assert_eq!(r.outcome, AssertionOutcome::Unknown, "{:?}", r.detail);
+    assert!(
+        r.detail
+            .as_deref()
+            .unwrap()
+            .contains("none of its inner texts"),
+        "{:?}",
+        r.detail
+    );
+    // `q` reports opaque ink: it may still be all of it.
+    let c = run(q(Some(serde_json::json!({"compositedOpacity": 1}))));
+    assert!(reads(&c, "p").is_none());
+    let c = run(q(Some(serde_json::json!({"compositedOpacity": 0.4}))));
+    let v = reads(&c, "p").expect("p's opaque pixels are its own");
+    assert_eq!(v.shared_px, 0, "{v:?}");
+    assert_eq!(v.percentile_ratio, v.percentile_ratio_worst_case, "{v:?}");
+    assert!(v.percentile_ratio_worst_case > 10.0, "{v:?}");
+}
+
+/// A reported opacity the pixels contradict (a 40% label whose stems show at
+/// full coverage) is not trusted: the best case stays opaque white, never a
+/// measured failure read off the fact.
+#[test]
+fn a_reported_opacity_the_pixels_contradict_is_not_trusted() {
+    let paint = serde_json::json!({ "compositedOpacity": 0.4 });
+    let (r, c) = painted_label(40, 1.0, Some(paint), 4.5);
+    assert_eq!(r.outcome, AssertionOutcome::Passed, "{:?}", r.detail);
+    assert_eq!(c.reading().composited_opacity, None);
+}
+
+/// The cap has a rounding slack, not a free pass: a pixel covered 45% sits
+/// within it of a text reporting 40% and may be that text's, one covered 60%
+/// is past it and cannot be.
+#[test]
+fn an_opacity_cap_excludes_only_pixels_covered_past_its_slack() {
+    let (w, h) = (300u32, 100u32);
+    let glyphs = stems(40, 40, 8, 14);
+    let q = with_paint(
+        white_text("q", region_at(30, 35, 120, 24)),
+        serde_json::json!({"compositedOpacity": 0.4}),
+    );
+    let p = white_text("p", region_at(10, 30, 260, 34));
+    let read_p = |alpha: f64| {
+        let (a, b) = graded((w, h), 40, &glyphs, |_| white_at(40, alpha));
+        let c = Case {
+            a,
+            b,
+            snap: ElementSnapshot {
+                elements: vec![hero(region_at(0, 0, w, h)), p.clone(), q.clone()],
+                ..Default::default()
+            },
+        };
+        reads(&c, "p")
+    };
+    assert!(read_p(0.45).is_none(), "within the slack of q's 40%");
+    assert!(read_p(0.6).is_some(), "past it");
+}
+
+/// The box-area test no longer stands for a text that reports its opacity: a
+/// LARGER non-ancestor text over `p`'s opaque white stems was assumed laid
+/// under it and `p` was read. Reporting opacity 1, it may be the ink there:
+/// `p` is Unknown. Reporting 40% it cannot be, and `p` is read; reporting
+/// nothing keeps the assumption.
+#[test]
+fn a_larger_text_reporting_its_opacity_is_judged_by_pixels_not_by_its_box() {
+    let (w, h) = (300u32, 100u32);
+    let glyphs = stems(40, 40, 8, 14);
+    let (a, b) = graded((w, h), 40, &glyphs, |_| 255);
+    let p = white_text("p", region_at(30, 35, 120, 24));
+    let big = |paint: Option<serde_json::Value>| {
+        let q = white_text("big", region_at(0, 0, 300, 100));
+        match paint {
+            Some(x) => with_paint(q, x),
+            None => q,
+        }
+    };
+    let run = |q: Element| Case {
+        a: a.clone(),
+        b: b.clone(),
+        snap: ElementSnapshot {
+            elements: vec![hero(region_at(0, 0, w, h)), p.clone(), q],
+            ..Default::default()
+        },
+    };
+    let v = reads(&run(big(None)), "p").expect("assumed laid under p");
+    assert!(v.percentile_ratio_worst_case > 10.0, "{v:?}");
+    let opaque = run(big(Some(serde_json::json!({"compositedOpacity": 1}))));
+    assert!(reads(&opaque, "p").is_none());
+    let faint = run(big(Some(serde_json::json!({"compositedOpacity": 0.4}))));
+    let v = reads(&faint, "p").expect("big cannot have painted opaque pixels");
+    assert!(v.percentile_ratio_worst_case > 10.0, "{v:?}");
+}
