@@ -110,21 +110,23 @@ def trees(**overrides):
 
 class Reader:
     def __init__(self, state="open", text=REGISTERED, fail=None, merged=False, main_text=None,
-                 numbers=(1990,)):
+                 numbers=(1990,), base_ref="main"):
         self.state, self.text, self.fail, self.calls = state, text, fail, 0
         self.merged, self.main_text, self.numbers = merged, main_text, numbers
+        self.base_ref = base_ref
 
     def pr(self, repo, number):
         self.calls += 1
         if self.fail:
             raise pr.Unknown(self.fail)
-        return pr.PrState(self.state, HEAD_SHA, self.merged)
+        return pr.PrState(self.state, HEAD_SHA, self.merged, self.base_ref)
 
     def prs_for_commit(self, repo, sha):
         self.calls += 1
         if self.fail:
             raise pr.Unknown(self.fail)
-        return [(n, pr.PrState(self.state, sha, self.merged)) for n in self.numbers]
+        return [(n, pr.PrState(self.state, sha, self.merged, self.base_ref))
+                for n in self.numbers]
 
     def file_at(self, repo, path, ref):
         self.calls += 1
@@ -276,6 +278,40 @@ def test_h2_the_real_reader_sends_the_token_and_reads_pr_state():
         "https://api.github.com/repos/qontinui/qontinui-runner/pulls/1990",
         "https://api.github.com/repos/qontinui/qontinui-runner/contents/src-tauri/src/schema_export.rs?ref=" + HEAD_SHA,
     ]
+
+
+def test_the_real_reader_reads_the_branch_a_pr_targets():
+    def fetch(url):
+        return json.dumps({"state": "closed", "merged": True, "head": {"sha": HEAD_SHA},
+                           "base": {"ref": "feat/parent"}}).encode()
+
+    st = pr.GitHubReader(token="t", fetch=fetch).pr("qontinui/qontinui-runner", 1990)
+    assert (st.state, st.merged, st.base_ref) == ("closed", True, "feat/parent")
+
+
+def test_the_real_reader_reads_a_pr_object_without_a_base_as_base_ref_none():
+    def fetch(url):
+        return json.dumps({"state": "open", "head": {"sha": HEAD_SHA}}).encode()
+
+    st = pr.GitHubReader(token="t", fetch=fetch).pr("qontinui/qontinui-runner", 1990)
+    assert st.base_ref is None
+
+
+def test_the_real_reader_reads_the_branch_each_pr_for_a_commit_targets():
+    def fetch(url):
+        return json.dumps([{"number": 7, "state": "closed", "head": {"sha": HEAD_SHA},
+                            "merged_at": "2026-12-01T00:00:00Z",
+                            "base": {"ref": "main"}}]).encode()
+
+    reader = pr.GitHubReader(token="t", fetch=fetch)
+    got = reader.prs_for_commit("qontinui/qontinui-runner", HEAD_SHA)
+    assert [(n, s.merged, s.base_ref) for n, s in got] == [(7, True, "main")]
+
+
+def test_the_fixture_reader_reads_a_pr_row_without_base_ref_as_the_default_branch():
+    reader = pr.FixtureReader({"prs": {"qontinui/qontinui-runner#1990": {
+        "state": "closed", "merged": True, "head_sha": HEAD_SHA}}})
+    assert reader.pr("qontinui/qontinui-runner", 1990).base_ref == "main"
 
 
 def test_i_default_branch_source_that_produces_the_type_is_stale():
@@ -503,6 +539,38 @@ def test_audit_flags_a_merged_runner_pr_as_stale_not_inert():
     assert out == [("CliProfile", "STALE (merged; delete this row)", True)]
 
 
+def test_audit_reads_a_runner_pr_merged_into_another_branch_as_inert_not_stale():
+    reader = Reader(state="closed", merged=True, base_ref="feat/parent",
+                    main_text=NOT_ON_MAIN)
+    out = pr.audit([entry()], reader, TODAY)
+    assert out == [("CliProfile",
+                    "INERT (runner PR merged into feat/parent, not main)", True)]
+
+
+def test_audit_reads_a_merge_into_another_branch_as_stale_once_main_registers_it():
+    reader = Reader(state="closed", merged=True, base_ref="feat/parent",
+                    main_text=REGISTERED)
+    out = pr.audit([entry()], reader, TODAY)
+    assert out == [("CliProfile",
+                    "STALE (runner main registers it; delete this row)", True)]
+
+
+@pytest.mark.parametrize("base_ref", [None, ""], ids=["none", "empty"])
+def test_metadata_verdict_reads_a_merge_with_no_base_in_the_read_as_base_unknown(
+        base_ref):
+    reader = Reader(state="closed", merged=True, base_ref=base_ref)
+    assert pr.metadata_verdict(entry(), reader, TODAY) == (
+        False, "runner PR merged; base branch unknown(the PR read named none)")
+
+
+def test_audit_reads_a_merge_with_no_base_in_the_read_as_inert_not_stale():
+    reader = Reader(state="closed", merged=True, base_ref=None, main_text=NOT_ON_MAIN)
+    out = pr.audit([entry()], reader, TODAY)
+    assert out == [("CliProfile",
+                    "INERT (runner PR merged; "
+                    "base branch unknown(the PR read named none))", True)]
+
+
 def test_audit_flags_near_expiry():
     r = Reader(main_text=NOT_ON_MAIN)
     out = pr.audit([entry(added=TODAY - dt.timedelta(days=12))], r, TODAY)
@@ -557,8 +625,12 @@ def test_audit_leaves_stale_undecided_when_runner_main_is_unreadable():
     ({}, MainUnreadable(fail="runner PR: HTTP 502"), "unknown(runner PR: HTTP 502)"),
     ({}, HeadUnreadable(), "unknown(runner head: HTTP 502)"),
     ({}, MainUnreadable(text="fn build() {}"), f"not registered at {HEAD_SHA[:12]}"),
+    ({}, MainUnreadable(state="closed", merged=True, base_ref="feat/parent"),
+     "runner PR merged into feat/parent, not main"),
+    ({}, MainUnreadable(state="closed", merged=True, base_ref=None),
+     "runner PR merged; base branch unknown(the PR read named none)"),
 ], ids=["invalid-date", "expired", "not-sibling", "pr-unknown", "head-unknown",
-        "not-registered"])
+        "not-registered", "merged-elsewhere", "merged-base-unread"])
 def test_audit_marks_every_inert_reason_stale_undecided_when_main_is_unreadable(
         kw, reader, reason):
     out = pr.audit([entry(**kw)], reader, TODAY)
@@ -577,29 +649,48 @@ def test_audit_reads_an_eligible_row_as_stale_undecided_when_main_is_unreadable(
                     f"INERT (STALE undecided: unknown({MAIN_ERR}))", True)]
 
 
-def test_the_audit_command_leaves_stale_undecided_when_runner_main_is_unreadable(
-        tmp_path, monkeypatch, capsys):
-    # Enters where the pending-registration-audit workflow does
-    # (`pending_registration.py audit`), through the fixture seam. The fixture
-    # holds no runner main, so reading it is Unknown, and the runner PR is
-    # CLOSED with merged=false, as a coord land that rebased it onto main reads.
+def _audit_fixture(tmp_path, monkeypatch, github):
+    """Sets up `pending_registration.py audit` as the pending-registration-audit
+    workflow runs it, on one CliProfile row, with GitHub read from `github`
+    through the fixture seam."""
     (tmp_path / "codegen").mkdir()
     (tmp_path / "codegen" / "pending-registration.toml").write_text(
         '[[pending]]\ntype = "CliProfile"\n'
         'runner_pr = "qontinui/qontinui-runner#1990"\n'
         'added = 2026-10-12\nschemas_pr = "qontinui/qontinui-schemas#212"\n')
     fixture = tmp_path / "gh.json"
-    fixture.write_text(json.dumps({"prs": {"qontinui/qontinui-runner#1990": {
-        "state": "closed", "merged": False, "head_sha": HEAD_SHA}}}))
+    fixture.write_text(json.dumps(github))
     monkeypatch.setenv("PENDING_REGISTRATION_FIXTURE", str(fixture))
     for k in ("GITHUB_WORKFLOW", "GITHUB_ACTIONS", "GITHUB_STEP_SUMMARY"):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setattr(pr, "_today", lambda: TODAY)
+
+
+def test_the_audit_command_leaves_stale_undecided_when_runner_main_is_unreadable(
+        tmp_path, monkeypatch, capsys):
+    # The fixture holds no runner main, so reading it is Unknown, and the runner
+    # PR is CLOSED with merged=false, as a coord land that rebased it onto main
+    # reads.
+    _audit_fixture(tmp_path, monkeypatch, {"prs": {"qontinui/qontinui-runner#1990": {
+        "state": "closed", "merged": False, "head_sha": HEAD_SHA}}})
     assert pr.main(["audit", "--repo-root", str(tmp_path)]) == 1
     assert capsys.readouterr().out.splitlines() == [
         "::error::pending-registration: CliProfile: INERT (runner PR closed; "
         "STALE undecided: unknown(qontinui/qontinui-runner:"
         "src-tauri/src/schema_export.rs@main not found))"]
+
+
+def test_the_audit_command_reads_a_merge_into_another_branch_as_inert(
+        tmp_path, monkeypatch, capsys):
+    _audit_fixture(tmp_path, monkeypatch, {
+        "prs": {"qontinui/qontinui-runner#1990": {
+            "state": "closed", "merged": True, "base_ref": "feat/parent",
+            "head_sha": HEAD_SHA}},
+        "main_schema_export": NOT_ON_MAIN})
+    assert pr.main(["audit", "--repo-root", str(tmp_path)]) == 1
+    assert capsys.readouterr().out.splitlines() == [
+        "::error::pending-registration: CliProfile: INERT (runner PR merged into "
+        "feat/parent, not main)"]
 
 
 # ── the entry file and the test seam ─────────────────────────────────────────
