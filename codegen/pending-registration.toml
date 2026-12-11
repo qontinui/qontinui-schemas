@@ -44,8 +44,16 @@
 # Renewed 2026-11-24 (first declared 2026-11-13, would warn from 2026-11-25):
 # runner#2920 is OPEN (CONFLICTING) but was updated 2026-11-24, so the wait is
 # live. Renewed again 2026-12-08 (the audit read 0 days left): runner#2920 is
-# still OPEN, not a draft, last updated 2026-12-04. Were it CLOSED, these rows
-# would be dropped, not renewed.
+# still OPEN, not a draft, last updated 2026-12-04. Were it CLOSED without
+# landing, these rows and their bindings would be dropped, not renewed.
+# Cap: 2026-12-08 is the LAST renewal (proposed in schemas#364 and schemas#369,
+# both closed as duplicates of schemas#367, whose renewal landed as d6d19422
+# without it); runner#2920 was still CONFLICTING on 2026-12-11. When the audit
+# next reds (from 2026-12-20; the rows go INERT on 2026-12-23), drop these rows
+# and the three types' generated bindings (two files and three barrel lines
+# each, as dc6c2d01 did; rust/src/cli_session.rs stays). If runner#2920 has
+# landed by then, the rows read STALE (even where GitHub shows it CLOSED) and
+# only they go.
 [[pending]]
 type = "CapabilityState"
 runner_pr = "qontinui/qontinui-runner#2920"
