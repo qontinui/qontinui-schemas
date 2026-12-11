@@ -69,6 +69,8 @@ MAX_AGE_DAYS = 14
 EXPIRY_WARNING_DAYS = 3
 
 SIBLING_REPO = "qontinui/qontinui-runner"
+# The sibling's default branch: only a runner PR merged into it has landed.
+SIBLING_DEFAULT_BRANCH = "main"
 # The repo whose PRs add the bindings; a row's `schemas_pr` names one of them.
 THIS_REPO = "qontinui/qontinui-schemas"
 SCHEMA_EXPORT_PATH = "src-tauri/src/schema_export.rs"
@@ -150,10 +152,18 @@ class PrState:
     state: str  # "open" | "closed"
     head_sha: str
     merged: bool = False
+    base_ref: str | None = None  # the branch it targets; None: the read carried none
 
 
 class Unknown(Exception):
     """A read that could not be made. Renders as INERT(unknown(<reason>))."""
+
+
+def _base_ref(pr_json: dict) -> str | None:
+    """The branch a GitHub PR object targets, or None when it names none."""
+    base = pr_json.get("base")
+    ref = base.get("ref") if isinstance(base, dict) else None
+    return ref if isinstance(ref, str) else None
 
 
 class GitHubReader:
@@ -196,7 +206,8 @@ class GitHubReader:
     def pr(self, repo: str, number: int) -> PrState:
         data = self._get_json(f"/repos/{repo}/pulls/{number}")
         try:
-            return PrState(str(data["state"]), str(data["head"]["sha"]), bool(data.get("merged")))
+            return PrState(str(data["state"]), str(data["head"]["sha"]),
+                           bool(data.get("merged")), _base_ref(data))
         except (KeyError, TypeError) as exc:
             raise Unknown(f"PR {repo}#{number}: unexpected shape") from exc
 
@@ -204,7 +215,7 @@ class GitHubReader:
         data = self._get_json(f"/repos/{repo}/commits/{sha}/pulls")
         try:
             return [(int(d["number"]), PrState(str(d["state"]), str(d["head"]["sha"]),
-                                               bool(d.get("merged_at"))))
+                                               bool(d.get("merged_at")), _base_ref(d)))
                     for d in data]
         except (KeyError, TypeError, ValueError) as exc:
             raise Unknown(f"commit {repo}@{sha} pulls: unexpected shape") from exc
@@ -221,21 +232,27 @@ class FixtureReader:
     """Test-only stand-in for GitHubReader, fed from a JSON file.
 
     Shape: {"prs": {"<owner/repo>#<n>": {"state": "open", "head_sha": "...", "merged": false,
-             "schema_export": "<file text at head>"}},
+             "base_ref": "main", "schema_export": "<file text at head>"}},
             "main_schema_export": "<file text at the sibling's default branch>"}
-    A PR or file missing from the fixture reads as Unknown, like a 404.
+    A PR or file missing from the fixture reads as Unknown, like a 404. A PR
+    row without base_ref targets the sibling's default branch.
     """
 
     def __init__(self, data: dict):
         self.data = data
         self.calls = 0
 
+    @staticmethod
+    def _state(row: dict) -> PrState:
+        return PrState(row["state"], row["head_sha"], bool(row.get("merged", False)),
+                       row.get("base_ref", SIBLING_DEFAULT_BRANCH))
+
     def pr(self, repo: str, number: int) -> PrState:
         self.calls += 1
         row = self.data.get("prs", {}).get(f"{repo}#{number}")
         if row is None:
             raise Unknown(f"PR {repo}#{number} not found")
-        return PrState(row["state"], row["head_sha"], bool(row.get("merged", False)))
+        return self._state(row)
 
     def prs_for_commit(self, repo: str, sha: str) -> list[tuple[int, PrState]]:
         self.calls += 1
@@ -243,12 +260,12 @@ class FixtureReader:
         for key, row in self.data.get("prs", {}).items():
             r, _, n = key.partition("#")
             if r == repo and row.get("head_sha") == sha:
-                out.append((int(n), PrState(row["state"], row["head_sha"], bool(row.get("merged", False)))))
+                out.append((int(n), self._state(row)))
         return out
 
     def file_at(self, repo: str, path: str, ref: str) -> str:
         self.calls += 1
-        if ref == "main":
+        if ref == SIBLING_DEFAULT_BRANCH:
             text = self.data.get("main_schema_export")
         else:
             text = next(
@@ -345,6 +362,14 @@ def metadata_verdict(entry: Entry, reader, today: dt.date) -> tuple[bool, str]:
     except Unknown as exc:
         return False, f"unknown({exc})"
     if pr.state != "open":
+        if pr.merged and pr.base_ref != SIBLING_DEFAULT_BRANCH:
+            # Not a land: the change reaches main only with the PR it merged
+            # into. A base the read did not carry is unknown, never "not main".
+            if not pr.base_ref:
+                return False, ("runner PR merged; "
+                               "base branch unknown(the PR read named none)")
+            return False, (f"runner PR merged into {pr.base_ref}, "
+                           f"not {SIBLING_DEFAULT_BRANCH}")
         return False, "runner PR closed"
     try:
         text = reader.file_at(SIBLING_REPO, SCHEMA_EXPORT_PATH, pr.head_sha)
@@ -706,9 +731,11 @@ def paste_rows(types: list[str], runner_pr_hint: str, today: dt.date,
 def audit(entries: list[Entry], reader, today: dt.date) -> list[tuple[str, str, bool]]:
     """(type, verdict, is_problem) per entry.
 
-    STALE is decided FIRST: a merged runner PR, or runner main registering the
-    type, means the wait is over and the row should go — reported as STALE, not
-    as the INERT(runner PR closed) a merged PR would otherwise read as.
+    STALE is decided FIRST: runner main registering the type, or the runner PR
+    merged into runner main, means the wait is over and the row should go —
+    reported as STALE, not as the INERT(runner PR closed) a merged PR would
+    otherwise read as. A runner PR merged into another branch has not landed:
+    it reads INERT, naming that branch, until runner main registers the type.
 
     When runner main cannot be read, STALE is undecided, and every INERT row
     says so. A runner PR that coord landed by rebasing it onto main reads
@@ -719,7 +746,8 @@ def audit(entries: list[Entry], reader, today: dt.date) -> list[tuple[str, str, 
     """
     out = []
     try:
-        main_text = reader.file_at(SIBLING_REPO, SCHEMA_EXPORT_PATH, "main")
+        main_text = reader.file_at(SIBLING_REPO, SCHEMA_EXPORT_PATH,
+                                   SIBLING_DEFAULT_BRANCH)
     except Unknown as exc:
         main_text, main_err = None, str(exc)
     for e in entries:
@@ -730,7 +758,8 @@ def audit(entries: list[Entry], reader, today: dt.date) -> list[tuple[str, str, 
         if m and m.group(1) == SIBLING_REPO:
             try:
                 st = reader.pr(SIBLING_REPO, int(m.group(2)))
-                if st.state != "open" and st.merged:
+                if (st.state != "open" and st.merged
+                        and st.base_ref == SIBLING_DEFAULT_BRANCH):
                     out.append((e.type, "STALE (merged; delete this row)", True))
                     continue
             except Unknown:
