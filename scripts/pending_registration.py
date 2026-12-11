@@ -709,6 +709,13 @@ def audit(entries: list[Entry], reader, today: dt.date) -> list[tuple[str, str, 
     STALE is decided FIRST: a merged runner PR, or runner main registering the
     type, means the wait is over and the row should go — reported as STALE, not
     as the INERT(runner PR closed) a merged PR would otherwise read as.
+
+    When runner main cannot be read, STALE is undecided, and every INERT row
+    says so. A runner PR that coord landed by rebasing it onto main reads
+    CLOSED with merged=false on GitHub, just as an abandoned one does (a land
+    that kept the PR's tip reads MERGED, and the merged arm reports it STALE).
+    Of what this audit reads, only runner main tells the two apart: landed
+    (delete the row) or abandoned (drop the row and its bindings).
     """
     out = []
     try:
@@ -730,10 +737,12 @@ def audit(entries: list[Entry], reader, today: dt.date) -> list[tuple[str, str, 
                 pass  # metadata_verdict below reports it
         ok, reason = metadata_verdict(e, reader, today)
         if not ok:
+            if main_text is None:
+                reason = f"{reason}; STALE undecided: unknown({main_err})"
             out.append((e.type, f"INERT ({reason})", True))
             continue
         if main_text is None:
-            out.append((e.type, f"INERT (unknown({main_err}))", True))
+            out.append((e.type, f"INERT (STALE undecided: unknown({main_err}))", True))
             continue
         left = MAX_AGE_DAYS - (today - e.added).days
         if left < EXPIRY_WARNING_DAYS:

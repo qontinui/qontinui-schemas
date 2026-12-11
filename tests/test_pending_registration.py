@@ -516,6 +516,92 @@ def test_audit_flags_inert():
     assert out == [("CliProfile", "INERT (runner PR closed)", True)]
 
 
+MAIN_ERR = "runner main: HTTP 502"
+
+
+class MainUnreadable(Reader):
+    """The runner PR can be read; runner main cannot."""
+
+    def file_at(self, repo, path, ref):
+        if ref == "main":
+            self.calls += 1
+            raise pr.Unknown(MAIN_ERR)
+        return super().file_at(repo, path, ref)
+
+
+class HeadUnreadable(MainUnreadable):
+    """Neither runner main nor the runner PR's head can be read."""
+
+    def file_at(self, repo, path, ref):
+        if ref != "main":
+            self.calls += 1
+            raise pr.Unknown("runner head: HTTP 502")
+        return super().file_at(repo, path, ref)
+
+
+def test_audit_leaves_stale_undecided_when_runner_main_is_unreadable():
+    # A coord land that rebased the runner PR onto main reads CLOSED with
+    # merged=false on GitHub, as an abandoned PR does. Of what this audit
+    # reads, only runner main tells landed (STALE) from abandoned (INERT).
+    out = pr.audit([entry()], MainUnreadable(state="closed"), TODAY)
+    assert out == [("CliProfile",
+                    f"INERT (runner PR closed; STALE undecided: unknown({MAIN_ERR}))",
+                    True)]
+
+
+@pytest.mark.parametrize("kw, reader, reason", [
+    (dict(added=TODAY + dt.timedelta(days=1)), MainUnreadable(), "invalid date"),
+    (dict(added=TODAY - dt.timedelta(days=15)), MainUnreadable(), "expired"),
+    (dict(runner_pr="qontinui/qontinui-web#5"), MainUnreadable(),
+     "runner_pr not in the sibling repo"),
+    ({}, MainUnreadable(fail="runner PR: HTTP 502"), "unknown(runner PR: HTTP 502)"),
+    ({}, HeadUnreadable(), "unknown(runner head: HTTP 502)"),
+    ({}, MainUnreadable(text="fn build() {}"), f"not registered at {HEAD_SHA[:12]}"),
+], ids=["invalid-date", "expired", "not-sibling", "pr-unknown", "head-unknown",
+        "not-registered"])
+def test_audit_marks_every_inert_reason_stale_undecided_when_main_is_unreadable(
+        kw, reader, reason):
+    out = pr.audit([entry(**kw)], reader, TODAY)
+    assert out == [("CliProfile",
+                    f"INERT ({reason}; STALE undecided: unknown({MAIN_ERR}))", True)]
+
+
+def test_audit_reads_a_merged_runner_pr_as_stale_when_main_is_unreadable():
+    out = pr.audit([entry()], MainUnreadable(state="closed", merged=True), TODAY)
+    assert out == [("CliProfile", "STALE (merged; delete this row)", True)]
+
+
+def test_audit_reads_an_eligible_row_as_stale_undecided_when_main_is_unreadable():
+    out = pr.audit([entry()], MainUnreadable(), TODAY)
+    assert out == [("CliProfile",
+                    f"INERT (STALE undecided: unknown({MAIN_ERR}))", True)]
+
+
+def test_the_audit_command_leaves_stale_undecided_when_runner_main_is_unreadable(
+        tmp_path, monkeypatch, capsys):
+    # Enters where the pending-registration-audit workflow does
+    # (`pending_registration.py audit`), through the fixture seam. The fixture
+    # holds no runner main, so reading it is Unknown, and the runner PR is
+    # CLOSED with merged=false, as a coord land that rebased it onto main reads.
+    (tmp_path / "codegen").mkdir()
+    (tmp_path / "codegen" / "pending-registration.toml").write_text(
+        '[[pending]]\ntype = "CliProfile"\n'
+        'runner_pr = "qontinui/qontinui-runner#1990"\n'
+        'added = 2026-10-12\nschemas_pr = "qontinui/qontinui-schemas#212"\n')
+    fixture = tmp_path / "gh.json"
+    fixture.write_text(json.dumps({"prs": {"qontinui/qontinui-runner#1990": {
+        "state": "closed", "merged": False, "head_sha": HEAD_SHA}}}))
+    monkeypatch.setenv("PENDING_REGISTRATION_FIXTURE", str(fixture))
+    for k in ("GITHUB_WORKFLOW", "GITHUB_ACTIONS", "GITHUB_STEP_SUMMARY"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setattr(pr, "_today", lambda: TODAY)
+    assert pr.main(["audit", "--repo-root", str(tmp_path)]) == 1
+    assert capsys.readouterr().out.splitlines() == [
+        "::error::pending-registration: CliProfile: INERT (runner PR closed; "
+        "STALE undecided: unknown(qontinui/qontinui-runner:"
+        "src-tauri/src/schema_export.rs@main not found))"]
+
+
 # ── the entry file and the test seam ─────────────────────────────────────────
 
 
