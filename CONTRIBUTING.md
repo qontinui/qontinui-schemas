@@ -2,6 +2,8 @@
 
 Thanks for your interest in contributing to qontinui. This document explains how to submit changes and what you're agreeing to when you do.
 
+**Outside pull requests are not accepted at present.** Every change to this repository comes from a branch of this repository, pushed by the maintainer or the maintainer's automation, and a pull request from a fork will not be merged. The terms and steps below are the ones that apply if outside contributions open.
+
 ## License: AGPL-3.0-or-later
 
 This project is licensed under the **GNU Affero General Public License v3 or later** (`AGPL-3.0-or-later`). The full text is in [`LICENSE`](LICENSE).
@@ -24,7 +26,7 @@ Contributions are accepted under the **Developer Certificate of Origin (DCO) 1.1
 
     git commit -s -m "your message"
 
-This appends `Signed-off-by: Your Name <your@email>` from your `git config user.name` / `user.email`. The DCO bot verifies the trailer on every PR commit. Your contributions are licensed inbound under the same licence as the code they change — `AGPL-3.0-or-later`, or MIT inside `rust-vision-core/` and the two generated-bindings directories (inbound = outbound); you retain copyright in your contributions. No relicensing rights are granted — the apps/libraries in this repository keep no dual-/commercial-license lever (the embeddable `ui-bridge` library, which used to keep one through a CLA, is now MIT-licensed and takes contributions under the DCO as well).
+This appends `Signed-off-by: Your Name <your@email>` from your `git config user.name` / `user.email`. No bot or CI check verifies the trailer. Your contributions are licensed inbound under the same licence as the code they change — `AGPL-3.0-or-later`, or MIT inside `rust-vision-core/` and the two generated-bindings directories (inbound = outbound); you retain copyright in your contributions. No relicensing rights are granted — the apps/libraries in this repository keep no dual-/commercial-license lever (the embeddable `ui-bridge` library, which used to keep one through a CLA, is now MIT-licensed and takes contributions under the DCO as well).
 
 Trivial changes (typo fixes, single-line documentation tweaks) still benefit from a sign-off but the maintainer may waive it at their discretion.
 
@@ -45,7 +47,7 @@ This repository follows the conventions documented in `CLAUDE.md` (project root)
 2. Make your change. Add tests where appropriate.
 3. Run the local checks (lint, format, tests) — the per-repo `README` documents the exact commands.
 4. Open a pull request against `main`. Describe the *why* in the PR body, not the *what* — the diff already shows the *what*.
-5. Ensure every commit carries a `Signed-off-by` trailer (`git commit -s`) — the DCO bot checks this.
+5. Ensure every commit carries a `Signed-off-by` trailer (`git commit -s`).
 6. A maintainer will review. Expect feedback; we keep the bar high because every change becomes part of the shipped product.
 
 ## CI & Merge Readiness
