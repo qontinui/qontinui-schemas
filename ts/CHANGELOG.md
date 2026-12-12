@@ -1,5 +1,16 @@
 # Changelog
 
+## [5.0.0](https://github.com/qontinui/qontinui-schemas/compare/ts-v4.0.0...ts-v5.0.0) (2026-12-12)
+
+
+### ⚠ BREAKING CHANGES
+
+* the three types leave @qontinui/shared-types and qontinui_schemas.generated.
+
+### Features
+
+* drop the Historical Playback generated bindings ([d4d3194](https://github.com/qontinui/qontinui-schemas/commit/d4d31943581edb6350b9353691283a34db0e3f41))
+
 ## [4.0.0](https://github.com/qontinui/qontinui-schemas/compare/ts-v3.1.0...ts-v4.0.0) (2026-12-09)
 
 

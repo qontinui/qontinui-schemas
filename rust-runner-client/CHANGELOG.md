@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.4.4](https://github.com/qontinui/qontinui-schemas/compare/rust-runner-client-v0.4.3...rust-runner-client-v0.4.4) (2026-12-12)
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * qontinui-types bumped from 7.0.0 to 8.0.0
+
 ## [0.4.3](https://github.com/qontinui/qontinui-schemas/compare/rust-runner-client-v0.4.2...rust-runner-client-v0.4.3) (2026-12-09)
 
 

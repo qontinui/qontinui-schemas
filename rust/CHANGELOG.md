@@ -1,5 +1,16 @@
 # Changelog
 
+## [8.0.0](https://github.com/qontinui/qontinui-schemas/compare/rust-v7.0.0...rust-v8.0.0) (2026-12-12)
+
+
+### ⚠ BREAKING CHANGES
+
+* the three types leave qontinui_schemas.api and the qontinui-types crate.
+
+### Features
+
+* delete the Historical Playback execution schemas (supersedes [#312](https://github.com/qontinui/qontinui-schemas/issues/312)) ([8a2843d](https://github.com/qontinui/qontinui-schemas/commit/8a2843d25cc895aececdbdd75702937082e34a17))
+
 ## [7.0.0](https://github.com/qontinui/qontinui-schemas/compare/rust-v6.2.0...rust-v7.0.0) (2026-12-09)
 
 
