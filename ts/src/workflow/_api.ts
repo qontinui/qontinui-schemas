@@ -108,6 +108,8 @@ export type {
   SkillOrigin,
   SkillExportManifest,
   SkillExport,
+  WithheldSkill,
+  SkillIntakeRefusal,
   SkillImportResult,
 } from "./skill";
 

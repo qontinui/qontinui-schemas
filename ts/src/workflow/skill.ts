@@ -49,6 +49,8 @@ export type { SkillOrigin } from "../generated/SkillOrigin";
 export type { SkillExportManifest } from "../generated/SkillExportManifest";
 export type { SkillExport } from "../generated/SkillExport";
 export type { SkillImportResult } from "../generated/SkillImportResult";
+export type { WithheldSkill } from "../generated/SkillExport";
+export type { SkillIntakeRefusal } from "../generated/SkillImportResult";
 
 // Per-variant names for the `kind`-tagged template union.
 export type SingleStepTemplate = Extract<SkillTemplate, { kind: "single_step" }>;
