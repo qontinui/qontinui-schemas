@@ -72,23 +72,23 @@ runner_pr = "qontinui/qontinui-runner#2920"
 added = 2026-12-08
 schemas_pr = "qontinui/qontinui-schemas#327"
 
-# The shared three-state outcome (plan 2026-11-06-no-verification-instrument-reads-an-absence-as-a-pass Phase 1b/1c; schemas#355 supersedes #308 and #291), awaiting runner#3308 (which supersedes runner#2811 and #2712).
-# Renewed 2026-12-08 (first declared 2026-11-26, would go INERT after 2026-12-10):
-# runner#3308 is OPEN, not a draft, last updated 2026-12-05.
+# The shared three-state outcome (plan 2026-11-06-no-verification-instrument-reads-an-absence-as-a-pass Phase 1b/1c; schemas#380 routes around schemas#355, which superseded #308 and #291), awaiting runner#3664 (which routes around runner#3308, itself superseding runner#2811 and #2712).
+# Re-pointed 2026-12-12 (first declared 2026-11-26 against runner#3308, renewed 2026-12-08):
+# runner#3308 could not compile against this tree and is parked; runner#3664 registers all three.
 [[pending]]
 type = "FoldedOutcome"
-runner_pr = "qontinui/qontinui-runner#3308"
-added = 2026-12-08
-schemas_pr = "qontinui/qontinui-schemas#355"
+runner_pr = "qontinui/qontinui-runner#3664"
+added = 2026-12-12
+schemas_pr = "qontinui/qontinui-schemas#380"
 
 [[pending]]
 type = "OutcomeCounts"
-runner_pr = "qontinui/qontinui-runner#3308"
-added = 2026-12-08
-schemas_pr = "qontinui/qontinui-schemas#355"
+runner_pr = "qontinui/qontinui-runner#3664"
+added = 2026-12-12
+schemas_pr = "qontinui/qontinui-schemas#380"
 
 [[pending]]
 type = "SpecAssertionVerdict"
-runner_pr = "qontinui/qontinui-runner#3308"
-added = 2026-12-08
-schemas_pr = "qontinui/qontinui-schemas#355"
+runner_pr = "qontinui/qontinui-runner#3664"
+added = 2026-12-12
+schemas_pr = "qontinui/qontinui-schemas#380"
