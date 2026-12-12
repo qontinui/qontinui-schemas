@@ -1,5 +1,25 @@
 # Changelog
 
+## [9.0.0](https://github.com/qontinui/qontinui-schemas/compare/rust-v8.0.0...rust-v9.0.0) (2026-12-12)
+
+
+### ⚠ BREAKING CHANGES
+
+* spec_check::AssertionOutcome is renamed SpecAssertionVerdict and gains `Unknown { code: outcome::UnknownCode }` (`{"status":"unknown", "code":...}` on the wire), freeing the AssertionOutcome name for the shared three-state enum.
+
+### Features
+
+* one three-state verdict vocabulary and one fold, with no pass from an absence ([aa83241](https://github.com/qontinui/qontinui-schemas/commit/aa83241e013e56170361bbb250d76492666935c1))
+* **spec-api-events:** the demote event names its verdict; result schema v2 is the unknown verdict ([a68c4c1](https://github.com/qontinui/qontinui-schemas/commit/a68c4c17c3d5f8031e69946cdecaa389bcbcbef8))
+
+
+### Bug Fixes
+
+* a folded outcome read off the wire cannot claim a pass the fold could not give ([985237d](https://github.com/qontinui/qontinui-schemas/commit/985237da1a47eaf56eb5f88f775008fa36e38bd4))
+* **outcome:** carry main's vision-core UnknownCode doc text into the qontinui-types twin ([157d2f3](https://github.com/qontinui/qontinui-schemas/commit/157d2f388c7368a3371e3a732231218d8d8994f6))
+* **outcome:** scope FoldedOutcome's promise to Rust, saturate total(), label failed-line codes ([7d48af5](https://github.com/qontinui/qontinui-schemas/commit/7d48af5972f03141a5719c65503fa50453c28d15))
+* refuse an overflowing count sum and close the schema-vs-deserializer gaps ([df7c66a](https://github.com/qontinui/qontinui-schemas/commit/df7c66a0bc0e31e89c1bead713068874c3bca379))
+
 ## [8.0.0](https://github.com/qontinui/qontinui-schemas/compare/rust-v7.0.0...rust-v8.0.0) (2026-12-12)
 
 

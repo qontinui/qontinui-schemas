@@ -1,5 +1,19 @@
 # Changelog
 
+## [6.0.0](https://github.com/qontinui/qontinui-schemas/compare/ts-v5.0.0...ts-v6.0.0) (2026-12-12)
+
+
+### ⚠ BREAKING CHANGES
+
+* **ts:** regenerate the outcome bindings from the rebased runner successor
+* **ts:** in @qontinui/shared-types (and the Python bindings), AssertionOutcome is now the shared three-state string union "passed" | "failed" | "unknown" rather than the old spec-check verdict object union; that verdict is SpecAssertionVerdict, and AssertionResult.outcome now has that type. FoldedOutcome and OutcomeCounts are new.
+
+### Features
+
+* **ts:** regenerate bindings for the shared three-state outcome ([07b5962](https://github.com/qontinui/qontinui-schemas/commit/07b59627e997c868ba57f8192d3f476e51c9252b))
+* **ts:** regenerate SpecApiEvent for the raw-JSON reader note ([d631836](https://github.com/qontinui/qontinui-schemas/commit/d6318366a5db1b37d4fb9d06e91529e57fbcb14a))
+* **ts:** regenerate the outcome bindings from the rebased runner successor ([88d76a4](https://github.com/qontinui/qontinui-schemas/commit/88d76a49355221e005d4465300324392c3bd7c4f))
+
 ## [5.0.0](https://github.com/qontinui/qontinui-schemas/compare/ts-v4.0.0...ts-v5.0.0) (2026-12-12)
 
 
