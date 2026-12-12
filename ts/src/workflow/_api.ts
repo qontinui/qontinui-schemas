@@ -90,6 +90,12 @@ export type WorkflowPhase = "setup" | "verification" | "agentic" | "completion";
 
 export type {
   SkillCategory,
+  SkillAllowedPhase,
+  SkillParameterType,
+  SkillSource,
+  SkillApprovalStatus,
+  SkillExportContentType,
+  SkillParameterDependency,
   SkillAuthor,
   SkillParameterOption,
   SkillParameter,
@@ -102,6 +108,8 @@ export type {
   SkillOrigin,
   SkillExportManifest,
   SkillExport,
+  WithheldSkill,
+  SkillIntakeRefusal,
   SkillImportResult,
 } from "./skill";
 
