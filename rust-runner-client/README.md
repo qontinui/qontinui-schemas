@@ -5,16 +5,13 @@ Typed Rust HTTP client for the [qontinui-runner](https://github.com/qontinui/qon
 [`qontinui-types::wire::placement`](https://docs.rs/qontinui-types) so the
 wire format is single-sourced.
 
-From 0.3.0 on, its minor version moves with each `qontinui-types` major
-(0.3.x builds on `qontinui-types` 5.x, 0.4.x on 6.x, and 0.5.x on the major
-that adds `qontinui_types::outcome`), so a caret
-requirement on one minor does not pull in a new `qontinui-types` major. The
-0.2.x line spanned several `qontinui-types` majors (0.2 to 4.x). A `^0.2`
-requirement does not select 0.3.0, so moving to `qontinui-types` 5 means
-changing the requirement to `0.3`, moving to 6 means changing it to `0.4`, and
-moving to the major that adds `qontinui_types::outcome` and renames
-`spec_check::AssertionOutcome` to `SpecAssertionVerdict` means changing it to
-`0.5`.
+Its version no longer tracks `qontinui-types` majors: crates.io publishing is
+retired, so every consumer takes both crates by path and the sibling pin check
+compares each crate's own version (CONTRIBUTING.md). The 0.2.x line spanned
+`qontinui-types` 0.2 to 4.x, 0.3.x built on 5.x, and 0.4.x spans 6.x and 7.x.
+0.5.0 is declared by hand, with a `Release-As` footer, for the `qontinui-types`
+major that adds `qontinui_types::outcome` and renames
+`spec_check::AssertionOutcome` to `SpecAssertionVerdict`.
 
 Used by `qontinui-supervisor` and any future fleet-management UI to avoid
 duplicating URL building, the runner's `ApiResponse<T>` envelope unwrapping,
