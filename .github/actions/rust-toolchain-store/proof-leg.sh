@@ -455,7 +455,7 @@ cmd_use() {
 
 cmd_control() {
   local home cargo_home rustup init channel="" components="" toolchain="" resolved line item
-  local errored=no first_error="" rc out cargo_bin integrity reproduced lock_fd verify_out
+  local errored=no rename_error=no first_error="" rc out cargo_bin integrity reproduced lock_fd verify_out
   local -a comps=()
   run_paths
   which_leg
@@ -489,11 +489,15 @@ cmd_control() {
   if [ ! -x "$rustup" ]; then
     init="$RUNNER_TEMP/proof-control/rustup-init"
     mkdir -p -- "${init%/*}"
-    bash "$HERE/store.sh" fetch-init --dest "$init"
+    bash "$HERE/store.sh" fetch-init --dest "$init" || die "control: the pinned rustup-init could not be fetched (store.sh fetch-init exited $?), so the shared scratch home has no rustup and the old recipe was not run."
     group "control: rustup-init with no toolchain into the shared scratch home"
+    # `|| rc=$?`: under set -e and pipefail a failing installer would end the
+    # leg at this line, with no error line and the group left open.
+    rc=0
     env -u RUSTUP_TOOLCHAIN RUSTUP_HOME="$home" CARGO_HOME="$cargo_home" \
-      "$init" -y --no-modify-path --profile minimal --default-toolchain none 2>&1 | sed -e 's/::/: :/g'
+      "$init" -y --no-modify-path --profile minimal --default-toolchain none 2>&1 | sed -e 's/::/: :/g' || rc=$?
     endgroup
+    [ "$rc" -eq 0 ] || die "control: rustup-init failed (exit $rc) installing rustup into the shared scratch home $home, so the old recipe was not run."
     [ -x "$rustup" ] || die "control: rustup-init left no rustup at $rustup."
   fi
   exec {lock_fd}>&-
@@ -510,6 +514,9 @@ cmd_control() {
     group "control: rustup $* (exit $rc)"
     printf '%s\n' "$out" | sed -e 's/::/: :/g' | tail -n 30
     endgroup
+    # The incident's own error: rustup could not rename a file another rustup
+    # had moved or removed under it.
+    case "$out" in *"could not rename"*) rename_error=yes ;; esac
     if [ "$rc" -ne 0 ]; then
       errored=yes
       if [ -z "$first_error" ]; then
@@ -546,8 +553,14 @@ cmd_control() {
     *) integrity=refused ;;
   esac
   log "control: the store's integrity check says: $verify_out"
-  if [ "$errored" = yes ] || [ "$cargo_bin" = absent ] || [ "$integrity" = refused ]; then
+  # The fault is reproduced only when this leg saw the incident's own
+  # signature: bin/cargo gone, a home the store's check refuses, or rustup's
+  # rename error. A rustup command that failed for another reason (no network,
+  # stopped at its bound) is errored=yes and NOT the fault.
+  if [ "$cargo_bin" = absent ] || [ "$integrity" = refused ] || [ "$rename_error" = yes ]; then
     reproduced="yes"
+  elif [ "$errored" = yes ]; then
+    reproduced="no"
   else
     # One clean attempt shows nothing about the recipe's safety, and neither
     # does a home the check could not judge (integrity=unknown).

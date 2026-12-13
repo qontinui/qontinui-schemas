@@ -38,7 +38,7 @@ VERDICT="$sut_dir/proof-verdict.py"
 
 # The number of cases this file defines. A case that silently stops running
 # makes the count differ and the run red.
-EXPECTED_CASES=81
+EXPECTED_CASES=88
 
 if ! command -v flock >/dev/null 2>&1; then
   echo "SKIPPED: flock is not on PATH here ($(uname -s)). proof-leg.sh is Linux-only;"
@@ -67,6 +67,10 @@ BASE="$AH/.cache/qontinui-toolchain-proof"
 TRIPLE=x86_64-unknown-linux-gnu
 KEY=1.95.0-x86_64-unknown-linux-gnu-0c6afc67cf3d8c33   # 1.95.0 with clippy, rustfmt
 BASEPATH=$PATH
+# Seconds from the later leg's arrival to the instant both legs start at. A leg
+# that computes the instant after it has passed dies INCONCLUSIVE, so this is
+# the stall a loaded machine may put between a leg's arrival and its sleep.
+OFFSET=5
 
 # Runs the script as a job outside Actions would, with the account home seam.
 # Extra VAR=value words come first.
@@ -192,7 +196,7 @@ rendezvous() { # leg run-id [extra env...]
   mkdir -p "$R/$id/temp.$leg"
   : > "$R/$id/out.$leg"; : > "$R/$id/env.$leg"
   pl PROOF_LEG="$leg" PROOF_RUN_ID="$id" PROOF_RUN_ATTEMPT=1 RUNNER_TEMP="$R/$id/temp.$leg" RUNNER_NAME="fake-runner-$leg" \
-    GITHUB_OUTPUT="$R/$id/out.$leg" GITHUB_ENV="$R/$id/env.$leg" PROOF_LEG_TEST_OFFSET_S=2 PROOF_LEG_TEST_WAIT_S=20 "$@" \
+    GITHUB_OUTPUT="$R/$id/out.$leg" GITHUB_ENV="$R/$id/env.$leg" PROOF_LEG_TEST_OFFSET_S="$OFFSET" PROOF_LEG_TEST_WAIT_S=20 "$@" \
     bash "$SUT" rendezvous > "$R/$id/log.$leg" 2>&1
   echo "$?" > "$R/$id/rc.$leg"
   date +%s%3N > "$R/$id/returned.$leg"
@@ -206,7 +210,7 @@ last_out=$(cat "$R/200/log.a" "$R/200/log.b")
 ia=$(out_of "$R/200/out.a" start-instant-ms); ib=$(out_of "$R/200/out.b" start-instant-ms)
 check "(rendezvous) both legs succeed (rc $(cat "$R/200/rc.a"), $(cat "$R/200/rc.b"))" '[ "$(cat "$R/200/rc.a")" = 0 ] && [ "$(cat "$R/200/rc.b")" = 0 ]'
 check "(rendezvous) both computed the same start instant ($ia, $ib)" '[[ "$ia" =~ ^[0-9]{13}$ ]] && [ "$ia" = "$ib" ]'
-check "(rendezvous) ...which is the LATER arrival plus the offset" '[ "$ia" = "$(( $(cat "$BASE/200-1/legs/start-b") + 2000 ))" ] && [ "$(cat "$BASE/200-1/legs/start-b")" -gt "$(cat "$BASE/200-1/legs/start-a")" ]'
+check "(rendezvous) ...which is the LATER arrival plus the offset" '[ "$ia" = "$(( $(cat "$BASE/200-1/legs/start-b") + OFFSET * 1000 ))" ] && [ "$(cat "$BASE/200-1/legs/start-b")" -gt "$(cat "$BASE/200-1/legs/start-a")" ]'
 check "(rendezvous) neither returned before that instant" '[ "$(cat "$R/200/returned.a")" -ge "$ia" ] && [ "$(cat "$R/200/returned.b")" -ge "$ia" ]'
 check "(rendezvous) both name the scratch store inside the run directory" '[ "$(out_of "$R/200/out.a" store-root)" = "$BASE/200-1/store" ] && [ "$(out_of "$R/200/out.b" store-root)" = "$BASE/200-1/store" ]'
 check "(rendezvous) HOME, TMPDIR and CARGO_HOME move under the job's own temp directory" '[ "$(sort "$R/200/env.a")" = "$(printf "CARGO_HOME=%s\nHOME=%s\nTMPDIR=%s" "$R/200/temp.a/proof-cargo-home" "$R/200/temp.a/home" "$R/200/temp.a/tmp")" ]'
@@ -292,7 +296,7 @@ use_step() { # leg run-id [extra env...]
     . "$W/env.$leg"
     set +a
     env -u GITHUB_ACTIONS -u GITHUB_ENV -u GITHUB_PATH PATH="$newpath" \
-      PROOF_LEG_TEST_ACCOUNT_HOME="$AH" PROOF_LEG_TEST_OFFSET_S=2 PROOF_LEG_TEST_WAIT_S=30 \
+      PROOF_LEG_TEST_ACCOUNT_HOME="$AH" PROOF_LEG_TEST_OFFSET_S="$OFFSET" PROOF_LEG_TEST_WAIT_S=30 \
       PROOF_LEG="$leg" PROOF_RUN_ID="$id" PROOF_RUN_ATTEMPT=1 RUNNER_TEMP="$W/temp.$leg" RUNNER_NAME="${RUNNER_NAMES[$leg]}" \
       GITHUB_OUTPUT="$W/use-out.$leg" \
       PROOF_ENTRY="$(out_of "$W/store-out.$leg" entry)" PROOF_TOOLCHAIN_BIN="$(out_of "$W/store-out.$leg" toolchain-bin)" \
@@ -310,7 +314,7 @@ one_leg() { # leg
   mkdir -p "$W/temp.$leg"
   : > "$W/rv-out.$leg"; : > "$W/env.$leg"; : > "$W/path.$leg"; : > "$W/store-out.$leg"
   pl PROOF_LEG="$leg" PROOF_RUN_ID=300 PROOF_RUN_ATTEMPT=1 RUNNER_TEMP="$W/temp.$leg" RUNNER_NAME="${RUNNER_NAMES[$leg]}" \
-    GITHUB_OUTPUT="$W/rv-out.$leg" GITHUB_ENV="$W/env.$leg" PROOF_LEG_TEST_OFFSET_S=2 PROOF_LEG_TEST_WAIT_S=30 \
+    GITHUB_OUTPUT="$W/rv-out.$leg" GITHUB_ENV="$W/env.$leg" PROOF_LEG_TEST_OFFSET_S="$OFFSET" PROOF_LEG_TEST_WAIT_S=30 \
     bash "$SUT" rendezvous > "$W/rv-log.$leg" 2>&1 || { echo "rendezvous failed" > "$W/use-log.$leg"; echo 90 > "$W/use-rc.$leg"; return; }
   # The action step: the real helper, with the stand-in installer.
   (
@@ -385,58 +389,127 @@ check "(refuse) an unknown subcommand is refused (rc=$rc)" '[ "$rc" != 0 ] && pr
 # ── The control legs ────────────────────────────────────────────────────────
 # Must fail on: the old recipe not run as written (rustup default, then one
 # rustup component add per component, against ONE home in the run directory),
-# a fault it left not reported as reproduced, or a clean or unjudged attempt
-# reported as one.
+# a fault it left not reported as reproduced, or a clean attempt, an unjudged
+# one or a rustup error without the incident's signature reported as one.
 #
 # The shared home already holds a stand-in rustup, so no installer is fetched,
 # and a complete stand-in toolchain, so what the recipe leaves is what the
 # store's own check judges. FAKE_CONTROL=break makes `component add` fail and
-# remove bin/cargo, which is the state the incident left.
-C="$T/control"; mkdir -p "$C/ws"
+# remove bin/cargo, which is the state the incident left; the other values
+# give one part of that signature each, or none of it (network).
+C="$T/control"; mkdir -p "$C/ws" "$C/bin"
 printf '%s\n' '[toolchain]' 'channel = "1.95.0"' 'components = ["clippy", "rustfmt"]' > "$C/ws/rust-toolchain.toml"
-control_run() { # run-id [extra env...]
-  local id="$1" home="$BASE/$1-1/control/rustup" leg
-  shift
-  mkdir -p "$home" "$C/$id/temp.a" "$C/$id/temp.b"
-  "$T/bin/fake-install" "$home" 1.95.0 "$TRIPLE"
-  cat > "$home/cargo/bin/rustup" <<'RUSTUP'
+cat > "$C/bin/rustup" <<'RUSTUP'
 #!/bin/sh
 echo "$*" >> "$RUSTUP_HOME/calls"
-if [ "${FAKE_CONTROL:-}" = break ] && [ "$1" = component ]; then
-  rm -f "$RUSTUP_HOME"/toolchains/*/bin/cargo
-  echo "info: rolling back changes"
-  echo "error: could not rename the component file"
-  exit 1
-fi
+[ "$1" = component ] || exit 0
+case "${FAKE_CONTROL:-}" in
+  break)
+    rm -f "$RUSTUP_HOME"/toolchains/*/bin/cargo
+    echo "info: rolling back changes"
+    echo "error: could not rename 'component' file from 'a' to 'b'"
+    exit 1
+    ;;
+  rename-only)
+    echo "error: could not rename 'component' file from 'a' to 'b'"
+    exit 1
+    ;;
+  network)
+    echo "error: could not download file from 'https://static.rust-lang.org/x' to 'y': error sending request"
+    exit 1
+    ;;
+  silent-damage)
+    rm -f "$RUSTUP_HOME"/toolchains/*/bin/cargo-clippy
+    ;;
+esac
 exit 0
 RUSTUP
-  if [ "${CONTROL_RUSTC_BODY:-}" != "" ]; then printf '#!/bin/sh\n%s\n' "$CONTROL_RUSTC_BODY" > "$home/toolchains/1.95.0-$TRIPLE/bin/rustc"; fi
+chmod +x "$C/bin/rustup"
+control_legs() { # run-id [extra env...]: both control legs of one run, in the background
+  local id="$1" leg
+  shift
+  mkdir -p "$C/$id/temp.a" "$C/$id/temp.b"
   for leg in a b; do
     (
       pl PROOF_LEG="$leg" PROOF_RUN_ID="$id" PROOF_RUN_ATTEMPT=1 RUNNER_TEMP="$C/$id/temp.$leg" RUNNER_NAME="fake-runner-$leg" \
-        GITHUB_WORKSPACE="$C/ws" RUST_TOOLCHAIN_STORE_TEST_HOST_TRIPLE="$TRIPLE" PROOF_LEG_TEST_OFFSET_S=2 PROOF_LEG_TEST_WAIT_S=30 "$@" \
+        GITHUB_WORKSPACE="$C/ws" RUST_TOOLCHAIN_STORE_TEST_HOST_TRIPLE="$TRIPLE" PROOF_LEG_TEST_OFFSET_S="$OFFSET" PROOF_LEG_TEST_WAIT_S=30 "$@" \
         bash "$SUT" control > "$C/$id/log.$leg" 2>&1
       echo "$?" > "$C/$id/rc.$leg"
     ) &
   done
-  wait
-  last_out=$(cat "$C/$id/log.a" "$C/$id/log.b")
+}
+control_run() { # run-id rustc-body [extra env...]: with a home that holds the stand-in rustup and a complete toolchain
+  local id="$1" body="$2" home="$BASE/$1-1/control/rustup"
+  shift 2
+  mkdir -p "$home"
+  "$T/bin/fake-install" "$home" 1.95.0 "$TRIPLE"
+  cp "$C/bin/rustup" "$home/cargo/bin/rustup"
+  if [ -n "$body" ]; then printf '#!/bin/sh\n%s\n' "$body" > "$home/toolchains/1.95.0-$TRIPLE/bin/rustc"; fi
+  control_legs "$id" "$@"
 }
 control_notice() { sed -n 's/^::notice title=proof-control:://p' "$C/$1/log.$2"; }
-control_run 400
+# The runs do not share a directory, so they run at once.
+control_run 400 ""
+control_run 401 "" FAKE_CONTROL=break
+control_run 402 "exit 124"
+control_run 403 "" FAKE_CONTROL=network
+control_run 404 "" FAKE_CONTROL=rename-only
+control_run 405 "" FAKE_CONTROL=silent-damage
+wait
+last_out=$(cat "$C/400/log.a" "$C/400/log.b")
 check "(control) both control legs finish green (rc $(cat "$C/400/rc.a"), $(cat "$C/400/rc.b"))" '[ "$(cat "$C/400/rc.a")" = 0 ] && [ "$(cat "$C/400/rc.b")" = 0 ]'
 check "(control) each leg ran the old recipe as written: default, then one component add per component" '[ "$(sort "$BASE/400-1/control/rustup/calls" | uniq -c | sed "s/^ *//")" = "$(printf "2 component add clippy\n2 component add rustfmt\n2 default 1.95.0")" ]'
 check "(control) ...against the one home in the run directory" 'grep -Fq "RUSTUP_HOME=$BASE/400-1/control/rustup CARGO_HOME=$BASE/400-1/control/rustup/cargo" "$C/400/log.a" && grep -Fq "RUSTUP_HOME=$BASE/400-1/control/rustup CARGO_HOME=$BASE/400-1/control/rustup/cargo" "$C/400/log.b"'
 check "(control) ...and fetched no installer, because the home already held rustup" '[ ! -e "$C/400/temp.a/proof-control" ] && [ ! -e "$C/400/temp.b/proof-control" ]'
 check "(control) a clean attempt is reported as not reproduced, never as safe" '[ "$(control_notice 400 a)" = "leg=a runner=fake-runner-a errored=no cargo_bin=present integrity=verified fault_reproduced=not reproduced in this attempt first_error=none" ]'
 check "(control) ...once, by each leg" '[ "$(control_notice 400 b)" = "leg=b runner=fake-runner-b errored=no cargo_bin=present integrity=verified fault_reproduced=not reproduced in this attempt first_error=none" ] && [ "$(grep -c "^::notice " "$C/400/log.a")" = 1 ]'
-control_run 401 FAKE_CONTROL=break
-check "(control) a recipe that errors and removes bin/cargo is reported as the fault reproduced (rc $(cat "$C/401/rc.a"))" '[ "$(cat "$C/401/rc.a")" = 0 ] && [ "$(control_notice 401 a)" = "leg=a runner=fake-runner-a errored=yes cargo_bin=absent integrity=refused fault_reproduced=yes first_error=rustup component add clippy exited 1: error: could not rename the component file" ]'
+last_out=$(cat "$C/401/log.a")
+check "(control) a recipe that errors and removes bin/cargo is reported as the fault reproduced (rc $(cat "$C/401/rc.a"))" '[ "$(cat "$C/401/rc.a")" = 0 ] && [ "$(control_notice 401 a)" = "leg=a runner=fake-runner-a errored=yes cargo_bin=absent integrity=refused fault_reproduced=yes first_error=rustup component add clippy exited 1: error: could not rename '"'"'component'"'"' file from '"'"'a'"'"' to '"'"'b'"'"'" ]'
 check "(control) ...and the store's own check names the missing file" 'grep -Fq "file:bin/cargo is listed in its manifest and absent from the toolchain" "$C/401/log.a"'
-CONTROL_RUSTC_BODY='exit 124' control_run 402
+last_out=$(cat "$C/402/log.a")
 check "(control) a home the store's check could not judge is integrity=unknown and not a reproduced fault" '[ "$(control_notice 402 a)" = "leg=a runner=fake-runner-a errored=no cargo_bin=present integrity=unknown fault_reproduced=not reproduced in this attempt first_error=none" ]'
-for id in 400 401 402; do pl PROOF_RUN_ID="$id" PROOF_RUN_ATTEMPT=1 bash "$SUT" cleanup > /dev/null 2>&1; done
-check "(control) cleanup removes each control run's directory" '[ ! -e "$BASE/400-1" ] && [ ! -e "$BASE/401-1" ] && [ ! -e "$BASE/402-1" ]'
+# Must fail on: a rustup error with none of the incident's signature (the
+# network was down) annotated as the incident reproduced.
+last_out=$(cat "$C/403/log.a")
+check "(control) a bare rustup error that left the home sound is errored=yes and fault_reproduced=no" '[ "$(control_notice 403 a)" = "leg=a runner=fake-runner-a errored=yes cargo_bin=present integrity=verified fault_reproduced=no first_error=rustup component add clippy exited 1: error: could not download file from '"'"'https://static.rust-lang.org/x'"'"' to '"'"'y'"'"': error sending request" ]'
+last_out=$(cat "$C/404/log.a")
+check "(control) rustup's rename error alone, with the home sound, is the fault reproduced" '[ "$(control_notice 404 a | sed "s/ first_error=.*//")" = "leg=a runner=fake-runner-a errored=yes cargo_bin=present integrity=verified fault_reproduced=yes" ]'
+last_out=$(cat "$C/405/log.a")
+check "(control) a home the store's check refuses, with no rustup error and bin/cargo present, is the fault reproduced" '[ "$(control_notice 405 a)" = "leg=a runner=fake-runner-a errored=no cargo_bin=present integrity=refused fault_reproduced=yes first_error=none" ]'
+
+# Must fail on: a bootstrap that fails ending the leg with no error line. The
+# home holds no rustup here, so the leg installs one first.
+# (a) The installer cannot be fetched: store.sh's own seam hands it a file
+#     whose digest differs, which fetch-init refuses.
+printf '#!/bin/sh\nexit 0\n' > "$C/not-the-installer"
+control_legs 406 RUST_TOOLCHAIN_STORE_TEST_INIT_FILE="$C/not-the-installer"
+# (b) The installer runs and fails. fetch-init never hands over a file that is
+#     not the pinned one, so the stand-in is put in its place by a `bash` first
+#     on PATH that answers that one call and passes every other one through.
+mkdir -p "$C/fakebash"
+cat > "$C/fakebash/bash" <<'BASH'
+#!/bin/sh
+case "$*" in
+  *"/store.sh fetch-init --dest "*)
+    for dest in "$@"; do :; done
+    printf '#!/bin/sh\necho "info: downloading installer"\necho "error: the stand-in rustup-init failed"\nexit 1\n' > "$dest"
+    chmod +x "$dest"
+    exit 0
+    ;;
+esac
+exec "$REAL_BASH" "$@"
+BASH
+chmod +x "$C/fakebash/bash"
+control_legs 407 PATH="$C/fakebash:$PATH" REAL_BASH="$(command -v bash)"
+wait
+last_out=$(cat "$C/406/log.a")
+check "(control) an installer that cannot be fetched fails the leg with an error line of its own (rc $(cat "$C/406/rc.a"))" '[ "$(cat "$C/406/rc.a")" = 1 ] && grep -q "^::error title=toolchain-store-proof::control: the pinned rustup-init could not be fetched (store.sh fetch-init exited 1)" "$C/406/log.a"'
+check "(control) ...and nothing is installed or run" '[ ! -e "$BASE/406-1/control/rustup" ] && ! grep -q "^::notice " "$C/406/log.a"'
+last_out=$(cat "$C/407/log.a")
+check "(control) an installer that fails fails the leg with an error line of its own (rc $(cat "$C/407/rc.a"))" '[ "$(cat "$C/407/rc.a")" = 1 ] && grep -q "^::error title=toolchain-store-proof::control: rustup-init failed (exit 1) installing rustup into the shared scratch home $BASE/407-1/control/rustup" "$C/407/log.a"'
+check "(control) ...after the installer's own output, and the old recipe is not run" 'grep -Fq "error: the stand-in rustup-init failed" "$C/407/log.a" && ! grep -q "^::notice " "$C/407/log.a" && [ ! -e "$BASE/407-1/control/rustup/calls" ]'
+for id in 400 401 402 403 404 405 406 407; do pl PROOF_RUN_ID="$id" PROOF_RUN_ATTEMPT=1 bash "$SUT" cleanup > /dev/null 2>&1; done
+check "(control) cleanup removes each control run's directory" '[ -z "$(find "$BASE" -mindepth 1 -maxdepth 1 -name "40[0-7]-1")" ]'
 last_out=""
 
 echo

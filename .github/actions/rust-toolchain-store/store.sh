@@ -51,11 +51,17 @@
 #
 # EXIT STATUS. 0 on success. 1 for a refusal, a failed install, or a tree that
 # is damaged. 3 when a tree could NOT BE VERIFIED: its files are all there, and
-# `rustc -vV` or `cargo -V` was stopped at its time bound, was killed, or could
-# not be started. That says nothing about the tree, so an entry is left where
-# it is and only this job fails. An entry is moved aside on evidence of damage
-# alone: a missing directory, record or listed file, an unsafe manifest path,
-# or a rustc or cargo that ran and failed or reported another version.
+# `rustc -vV` or `cargo -V` gave no answer of its own. That is: `timeout`
+# stopped it at its bound (124), `timeout` itself failed (125), the binary
+# could not be invoked (126), `timeout` said it failed to run the command
+# (127 with that text), it died of a signal (any status above 128), or this
+# machine has no `timeout`. That says nothing about the tree, so an entry is
+# left where it is and only this job fails. An entry is moved aside on
+# evidence of damage alone: a name that is not a directory, a missing record
+# or listed file, an unsafe manifest path, a rustc or cargo with no execute
+# bit, or one that was STARTED and exited with a status of its own from 1 to
+# 123, or with 127 (the loader's status for a binary it could not load), or
+# reported another version.
 #
 # TEST SEAMS. store-test.sh sets these; action.yml unsets every one before it
 # calls this file, and this file refuses to start when one is set while
@@ -293,6 +299,18 @@ component_listed() { # name
   return 1
 }
 
+# A target is exactly its rust-std component; no other spelling counts. A loop
+# and not `printf | grep -q`: under pipefail a grep that matched and left
+# early could give the writer SIGPIPE, and a listed target would read as
+# missing.
+target_listed() { # target
+  local c
+  for c in "${LISTED_COMPONENTS[@]}"; do
+    if [ "$c" = "rust-std-$1" ]; then return 0; fi
+  done
+  return 1
+}
+
 version_matches_channel() { # reported-version
   case "$CHANNEL" in
     nightly-*) [[ "$1" == *-nightly ]] ;;
@@ -333,8 +351,7 @@ verify_home() { # rustup-home published(0|1)
   if [ -n "$TARGETS" ]; then
     IFS=',' read -ra requested <<<"$TARGETS"
     for want in "${requested[@]}"; do
-      # A target is exactly its rust-std component; no other spelling counts.
-      if ! printf '%s\n' "${LISTED_COMPONENTS[@]}" | grep -Fqx -- "rust-std-$want"; then
+      if ! target_listed "$want"; then
         VERIFY_WHY="target '$want' was requested and its component rust-std-$want is not listed in lib/rustlib/components"
         return 1
       fi
@@ -381,11 +398,12 @@ verify_home() { # rustup-home published(0|1)
     if [ ! -x "$root/bin/$want" ]; then VERIFY_WHY="bin/$want is not an executable file"; return 1; fi
   done
   probe "rustc -vV" "$root/bin/rustc" -vV || return "$?"
-  version=$(printf '%s\n' "$PROBE_OUT" | sed -n 's/^release: //p' | head -n 1)
+  # A here-string and an awk that reads all of it: no writer to cut off.
+  version=$(awk '/^release: / && !seen { sub(/^release: /, ""); print; seen = 1 }' <<<"$PROBE_OUT")
   if ! version_matches_channel "$version"; then VERIFY_WHY="rustc reports release '$version', not channel $CHANNEL"; return 1; fi
   RUSTC_VERSION=$version
   probe "cargo -V" "$root/bin/cargo" -V || return "$?"
-  version=$(printf '%s\n' "$PROBE_OUT" | awk 'NR == 1 { print $2 }')
+  version=$(awk 'NR == 1 { print $2 }' <<<"$PROBE_OUT")
   if ! version_matches_channel "$version"; then VERIFY_WHY="cargo reports version '$version', not channel $CHANNEL"; return 1; fi
   CARGO_VERSION=$version
   return 0
@@ -394,25 +412,48 @@ verify_home() { # rustup-home published(0|1)
 # Runs one of the toolchain's binaries under a time bound, its output in
 # PROBE_OUT. Returns 0 when it exited 0. Otherwise VERIFY_WHY is set and the
 # status says which kind of failure it was:
-#   1  it RAN and exited with a failure of its own. That is evidence about the
-#      tree.
-#   2  it gave no answer of its own: `timeout` stopped it at the bound (124),
-#      it was killed (137, which is also what an out-of-memory kill gives), or
-#      it could not be started (125, 126, 127: no process, no exec, no
-#      `timeout`). That is evidence about the machine at this moment, and none
-#      about the tree.
+#   1  it was STARTED and exited with a status of its own: 1 to 123, or 127
+#      without `timeout`'s "failed to run command" text. 127 is what the
+#      dynamic loader exits with for a binary it could not load, and what the
+#      shell gives for a truncated one, so the binary on disk is at fault.
+#      That is evidence about the tree.
+#   2  it gave no answer of its own. `timeout` stopped it at the bound (124);
+#      `timeout` itself failed (125); the binary was found and could not be
+#      invoked (126); `timeout` printed "failed to run command" (127: the file,
+#      its interpreter or its loader was not found); it died of a signal (any
+#      status above 128: 137 is SIGKILL, which is also what an out-of-memory
+#      kill gives, and an abort or a segmentation fault is in this arm too,
+#      whatever caused it); or this machine has no `timeout`. None of those is
+#      taken as evidence about the tree, because acting on it would take the
+#      entry from jobs still building from it.
+#
+# LC_ALL=C for the probe, so `timeout`'s own message is the text matched below
+# whatever locale the job runs in (read from GNU coreutils 9.4, 2026-12-13:
+# "timeout: failed to run command '<path>': <reason>", exit 126 or 127).
 PROBE_OUT=""
 probe() { # label command...
   local label="$1" rc=0
   shift
-  PROBE_OUT=$(timeout -k 5 "$PROBE_TIMEOUT_SECS" "$@" 2>&1) || rc=$?
+  if ! command -v timeout >/dev/null 2>&1; then
+    VERIFY_WHY="$label was not run: this machine has no 'timeout'"
+    return 2
+  fi
+  PROBE_OUT=$(LC_ALL=C timeout -k 5 "$PROBE_TIMEOUT_SECS" "$@" 2>&1) || rc=$?
   case "$rc" in
     0) return 0 ;;
     124) VERIFY_WHY="$label was stopped at its ${PROBE_TIMEOUT_SECS}s bound (exit 124)"; return 2 ;;
-    137) VERIFY_WHY="$label was killed (exit 137)"; return 2 ;;
-    125|126|127) VERIFY_WHY="$label could not be started (exit $rc): ${PROBE_OUT:0:300}"; return 2 ;;
-    *) VERIFY_WHY="$label ran and failed (exit $rc): ${PROBE_OUT:0:300}"; return 1 ;;
+    125|126) VERIFY_WHY="$label could not be started (exit $rc): ${PROBE_OUT:0:300}"; return 2 ;;
+    127)
+      case $'\n'"$PROBE_OUT" in
+        *$'\n''timeout: failed to run command '*) VERIFY_WHY="$label could not be started (exit 127): ${PROBE_OUT:0:300}"; return 2 ;;
+      esac
+      VERIFY_WHY="$label was started and could not load or run (exit 127): ${PROBE_OUT:0:300}"
+      return 1
+      ;;
   esac
+  if [ "$rc" -gt 128 ]; then VERIFY_WHY="$label died of a signal (exit $rc)"; return 2; fi
+  VERIFY_WHY="$label ran and failed (exit $rc): ${PROBE_OUT:0:300}"
+  return 1
 }
 
 # ── the store ───────────────────────────────────────────────────────────────
@@ -605,10 +646,13 @@ install_and_publish() {
     # the name is not a directory): jobs that verified this entry earlier may
     # still be building from it, and a probe that gave no answer is no reason
     # to take it from them.
-    local aside
+    local aside why="$VERIFY_WHY"
+    # A name that is not a directory was never verified, so VERIFY_WHY is
+    # empty or left from an earlier look: say what was actually seen.
+    if [ ! -d "$ENTRY" ]; then why="entries/$KEY is not a directory"; fi
     aside=$(mktemp -u "$ENTRIES/.broken-$KEY-$stamp-XXXXXXXX")
     mv -T -- "$ENTRY" "$aside"
-    log "entry failed verification ($VERIFY_WHY): moved aside to ${aside##*/}"
+    log "entry failed verification ($why): moved aside to ${aside##*/}"
   fi
   remove_staging_leftovers
   STAGING=$(mktemp -d "$ENTRIES/.staging-$KEY-$stamp-XXXXXXXX")

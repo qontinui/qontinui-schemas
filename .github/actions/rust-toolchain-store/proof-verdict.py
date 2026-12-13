@@ -46,11 +46,15 @@ COMMANDS = (
     "proxy_fmt",
     "proxy_clippy",
 )
-HEX64 = re.compile(r"^[0-9a-f]{64}$")
-RUN_RE = re.compile(r"^[0-9]+-[0-9]+$")
-# `timeout -k` exits 124 when it had to end the command and 137 when it had to
-# kill it: the write did not succeed, but nothing was shown to REFUSE it either.
-STOPPED = (124, 137)
+# Both are used with fullmatch: `$` would also match before a trailing newline.
+HEX64 = re.compile(r"[0-9a-f]{64}")
+RUN_RE = re.compile(r"[0-9]+-[0-9]+")
+# Exit statuses of a write attempt that the sealed tree did not refuse, because
+# the attempt gave no answer of its own. `timeout -k` exits 124 when it had to
+# end the command and 137 when it had to kill it; 125 when `timeout` itself
+# failed; 126 and 127 when the command could not be invoked or was not found.
+# The write did not succeed, but nothing was shown to REFUSE it either.
+NO_ANSWER = (124, 125, 126, 127, 137)
 
 
 class Missing(Exception):
@@ -158,7 +162,7 @@ class Verdict:
 
     def this_run(self):
         expected = self.env.get("PROOF_RUN", "")
-        if not RUN_RE.match(expected):
+        if not RUN_RE.fullmatch(expected):
             raise Missing("PROOF_RUN does not name this run as <run id>-<attempt>")
         run_a, run_b = self.both(text, "run")
         return run_a == expected and run_b == expected, run_a, f"{run_b} (this run is {expected})"
@@ -217,7 +221,7 @@ class Verdict:
             home, run = path(leg, label, "account_home"), text(leg, label, "run")
             run_dir, store = path(leg, label, "run_dir"), path(leg, label, "store_root")
             entry = path(leg, label, "entry")
-            if not RUN_RE.match(run):
+            if not RUN_RE.fullmatch(run):
                 raise Missing(f"leg-{label}.run is not <run id>-<attempt>")
             good = (
                 run_dir == f"{home}/{PROOF_SUBPATH}/{run}"
@@ -250,7 +254,7 @@ class Verdict:
 
     def digest_equal(self):
         dig_a, dig_b = self.both(text, "digest_before")
-        if not (HEX64.match(dig_a) and HEX64.match(dig_b)):
+        if not (HEX64.fullmatch(dig_a) and HEX64.fullmatch(dig_b)):
             raise Missing("digest_before is not a sha256 in both legs")
         return dig_a == dig_b, dig_a, dig_b
 
@@ -259,7 +263,7 @@ class Verdict:
         ok = True
         for leg, label in ((self.a, "a"), (self.b, "b")):
             before, after = text(leg, label, "digest_before"), text(leg, label, "digest_after")
-            if not (HEX64.match(before) and HEX64.match(after)):
+            if not (HEX64.fullmatch(before) and HEX64.fullmatch(after)):
                 raise Missing(f"leg-{label}'s digests are not sha256")
             ok = ok and before == after
             cells.append("unchanged" if before == after else f"{before[:16]} became {after[:16]}")
@@ -267,7 +271,7 @@ class Verdict:
 
     def write_failed(self):
         rc_a, rc_b = self.both(number, "write_rc")
-        ok = all(rc != 0 and rc not in STOPPED for rc in (rc_a, rc_b))
+        ok = all(rc != 0 and rc not in NO_ANSWER for rc in (rc_a, rc_b))
         return ok, self.write_cell(self.a, rc_a), self.write_cell(self.b, rc_b)
 
     @staticmethod
@@ -276,8 +280,8 @@ class Verdict:
         tail = f": {why}" if isinstance(why, str) and why else ""
         if rc == 0:
             return "exit 0: the write SUCCEEDED"
-        if rc in STOPPED:
-            return f"exit {rc}: stopped at its time bound, so whether the entry refuses a write is UNKNOWN"
+        if rc in NO_ANSWER:
+            return f"exit {rc}: stopped or not started, so whether the entry refuses a write is UNKNOWN"
         return f"exit {rc}{tail}"
 
     def commands_succeeded(self):
@@ -289,7 +293,9 @@ class Verdict:
             commands = leg.get("commands")
             if not isinstance(commands, dict) or sorted(commands) != sorted(COMMANDS):
                 raise Missing(f"leg-{label}.commands does not hold exactly the {len(COMMANDS)} cargo commands")
-            bad = [f"{name}={commands[name]!r}" for name in COMMANDS if isinstance(commands[name], bool) or commands[name] != 0]
+            # An exit status is an int and nothing else: True, False and 0.0
+            # all compare equal to an int in Python and are none of them one.
+            bad = [f"{name}={commands[name]!r}" for name in COMMANDS if type(commands[name]) is not int or commands[name] != 0]
             ok = ok and not bad
             cells.append(", ".join(bad) if bad else f"{len(COMMANDS)} commands, all exit 0")
         return ok, cells[0], cells[1]
