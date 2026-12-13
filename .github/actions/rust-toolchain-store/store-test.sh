@@ -28,7 +28,7 @@ SUT="${RUST_TOOLCHAIN_STORE_SUT:-$here/store.sh}"
 
 # The number of cases this file defines. A case that silently stops running
 # (an early `continue`, a deleted block) makes the count differ and the run red.
-EXPECTED_CASES=170
+EXPECTED_CASES=179
 
 if ! command -v flock >/dev/null 2>&1; then
   echo "SKIPPED: flock is not on PATH here ($(uname -s)). store.sh is Linux-only;"
@@ -79,6 +79,8 @@ cat > "$T/bin/fake-install" <<'FAKE'
 set -euo pipefail
 staging="$1" channel="$2" triple="$3" components="$5" targets="$6"
 [ -z "${FAKE_COUNT_FILE:-}" ] || echo "install $channel pid $$" >> "$FAKE_COUNT_FILE"
+# A line the test supplies, printed on both streams.
+[ -z "${FAKE_SAY:-}" ] || { printf '%s\n' "$FAKE_SAY"; printf '%s\n' "$FAKE_SAY" >&2; }
 root="$staging/toolchains/$channel-$triple"
 mkdir -p "$root/bin" "$root/lib/rustlib/$triple/lib" "$staging/cargo/bin"
 put() { # component file...
@@ -480,8 +482,8 @@ set_tool() { # name body: replace one of the published entry's binaries, keeping
 }
 left_in_place() { [ "$(stat -c %i "$ent")" = "$inode" ] && [ -z "$(find "$R/entries" -maxdepth 1 -name '.broken-*')" ] && [ "$(wc -l < "$T/probe/count")" = 1 ]; }
 for spec in "124:rustc -vV was stopped at its 60s bound (exit 124)" "125:rustc -vV could not be started (exit 125)" \
-  "126:rustc -vV could not be started (exit 126)" "137:rustc -vV died of a signal (exit 137)" \
-  "129:rustc -vV died of a signal (exit 129)"; do
+  "126:rustc -vV could not be started (exit 126)" "137:rustc -vV ended with exit 137, which is 128 or above" \
+  "129:rustc -vV ended with exit 129, which is 128 or above" "128:rustc -vV ended with exit 128, which is 128 or above"; do
   code=${spec%%:*}; why=${spec#*:}
   set_tool rustc "exit $code"
   last_out=$(ensure "$R" --channel 1.95.0); rc=$?
@@ -495,7 +497,7 @@ for spec in KILL:137 ABRT:134 SEGV:139 TERM:143; do
   sig=${spec%%:*}; code=${spec#*:}
   set_tool rustc "ulimit -c 0; kill -$sig \$\$"
   last_out=$(ensure "$R" --channel 1.95.0); rc=$?
-  check "(probe) a rustc probe that dies of SIG$sig leaves the entry in place, exit 3 (rc=$rc)" '[ "$rc" = 3 ] && printf "%s\n" "$last_out" | grep -Fq "it was left in place. Key $K95: rustc -vV died of a signal (exit $code)." && left_in_place'
+  check "(probe) a rustc probe that dies of SIG$sig leaves the entry in place, exit 3 (rc=$rc)" '[ "$rc" = 3 ] && printf "%s\n" "$last_out" | grep -Fq "it was left in place. Key $K95: rustc -vV ended with exit $code, which is 128 or above: a death by signal, not an answer of its own." && left_in_place'
 done
 # Exit 127 has two meanings, told apart by `timeout`'s own message. Here the
 # binary is there and executable and what it needs to start is not (its
@@ -532,6 +534,16 @@ check "(probe) the verify subcommand exits 3 for it, and does not call the tree 
 set_tool cargo 'echo "cargo 1.95.0 (fixture)"'
 last_out=$(ensure "$R" --channel 1.95.0); rc=$?
 check "(probe) once the probes answer again the same entry is reused (rc=$rc)" '[ "$rc" = 0 ] && [ "$(field "$last_out" role)" = reused ] && left_in_place'
+# The capture holds stderr too. A warning or a loader line printed before the
+# answer is not a version, and a sound entry must not be moved aside for it.
+set_tool cargo 'echo "warning: both config and config.toml exist" >&2; echo "cargo 1.95.0 (fixture)"'
+last_out=$(ensure "$R" --channel 1.95.0); rc=$?
+check "(probe) a cargo that warns on stderr before its version line verifies: the entry is reused (rc=$rc)" '[ "$rc" = 0 ] && [ "$(field "$last_out" role)" = reused ] && [ "$(field "$last_out" cargo)" = 1.95.0 ] && left_in_place'
+set_tool rustc 'echo "ERROR: ld.so: object could not be preloaded: ignored." >&2; echo "rustc 1.95.0 (fixture)"; echo "release: 1.95.0"'
+last_out=$(ensure "$R" --channel 1.95.0); rc=$?
+check "(probe) a rustc that prints a loader line on stderr first verifies too (rc=$rc)" '[ "$rc" = 0 ] && [ "$(field "$last_out" role)" = reused ] && [ "$(field "$last_out" rustc)" = 1.95.0 ] && left_in_place'
+set_tool rustc 'echo "release: 1.95.0"'
+set_tool cargo 'echo "cargo 1.95.0 (fixture)"'
 # Evidence of damage still moves the entry aside.
 set_tool rustc 'echo "release: 1.94.0"'
 last_out=$(ensure "$R" --channel 1.95.0); rc=$?
@@ -555,6 +567,13 @@ check "(probe) ...and timeout's words in the middle of a line do not make it 'no
 chmod u+w "$bin"; chmod a-x "$bin/rustc"; chmod a-w "$bin"
 last_out=$(ensure "$R" --channel 1.95.0); rc=$?
 check "(probe) a rustc with no execute bit is damage, read from the file and not from a probe (rc=$rc)" '[ "$rc" = 0 ] && [ "$(field "$last_out" role)" = installed ] && printf "%s\n" "$last_out" | grep -Fq "entry failed verification (bin/rustc is not an executable file): moved aside to"'
+# A binary that exits 0 and prints only a warning gave no version: damage.
+set_tool cargo 'echo "warning: only a warning" >&2'
+last_out=$(ensure "$R" --channel 1.95.0); rc=$?
+check "(probe) a cargo that exits 0 with a warning and no version line is damage (rc=$rc)" '[ "$rc" = 0 ] && [ "$(field "$last_out" role)" = installed ] && printf "%s\n" "$last_out" | grep -Fq "entry failed verification (cargo reports version '"'"''"'"', not channel 1.95.0): moved aside to"'
+set_tool rustc 'echo "warning: only a warning" >&2'
+last_out=$(ensure "$R" --channel 1.95.0); rc=$?
+check "(probe) a rustc that exits 0 with a warning and no release line is damage (rc=$rc)" '[ "$rc" = 0 ] && [ "$(field "$last_out" role)" = installed ] && printf "%s\n" "$last_out" | grep -Fq "entry failed verification (rustc reports release '"'"''"'"', not channel 1.95.0): moved aside to"'
 E=()
 
 # A fresh install that could not be verified is not published.
@@ -564,6 +583,16 @@ last_out=$(ensure "$R" --channel 1.95.0); rc=$?
 E=()
 check "(probe) a fresh install whose probe is stopped fails with exit 3 (rc=$rc)" '[ "$rc" = 3 ] && printf "%s\n" "$last_out" | grep -Fq "could not verify the fresh install of $K95: rustc -vV was stopped at its 60s bound (exit 124). Nothing was published"'
 check "(probe) ...and nothing is published or left behind" '[ -z "$(ls -A "$R/entries")" ]'
+
+# ── What the installer prints ───────────────────────────────────────────────
+# Must fail on: a line of the installer's output, on either stream, reaching
+# the job log in a form that starts a workflow command.
+R="$T/say/store"
+E=(FAKE_SAY='::error::planted by the installer')
+last_out=$(ensure "$R" --channel 1.95.0); rc=$?
+E=()
+check "(say) an installer that prints a workflow command still installs (rc=$rc)" '[ "$rc" = 0 ] && [ "$(field "$last_out" role)" = installed ]'
+check "(say) ...and neither stream's copy of the line can start a command" '! printf "%s\n" "$last_out" | grep -q "^::error::planted" && [ "$(printf "%s\n" "$last_out" | grep -Fxc ": :error: :planted by the installer")" = 2 ]'
 
 # ── A name in the entry's place that is not a directory ─────────────────────
 # Must fail on: the log giving an empty or a stale reason for moving it aside.

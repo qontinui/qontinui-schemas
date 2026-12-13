@@ -30,7 +30,7 @@ SUT = os.environ.get("PROOF_VERDICT_SUT") or os.path.join(HERE, "proof-verdict.p
 
 # The number of cases this file defines. A case that silently stops running
 # makes the count differ and the run red.
-EXPECTED_CASES = 48
+EXPECTED_CASES = 53
 
 RUN = "9000000001-1"
 HOME = "/home/runner"
@@ -358,6 +358,13 @@ CASES = [
         Case(f"a write attempt that could not be started (exit {rc})", GOOD_A, with_(GOOD_B, write_rc=rc), {"the write attempt failed in both legs"})
         for rc in (125, 126, 127)
     ],
+    # 128 or above: the attempt died of a signal, and refused nothing.
+    *[
+        Case(f"a write attempt that died of a signal (exit {rc})", GOOD_A, with_(GOOD_B, write_rc=rc), {"the write attempt failed in both legs"})
+        for rc in (128, 134, 139)
+    ],
+    Case("a schema that is the boolean true, not the integer 1", GOOD_A, with_(GOOD_B, schema=True), {"both legs reported"}),
+    Case("a schema that is the float 1.0, not the integer 1", GOOD_A, with_(GOOD_B, schema=1.0), {"both legs reported"}),
     Case("a write attempt refused with an ordinary status just below those is accepted", GOOD_A, with_(GOOD_B, write_rc=123)),
     Case(
         "a cargo command that failed",

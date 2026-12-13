@@ -67,6 +67,10 @@ readonly WRITE_TIMEOUT_S=120
 # each is bounded. A command stopped at this bound is one of the recipe's
 # outcomes and is reported as one.
 readonly CONTROL_COMMAND_TIMEOUT_S=180
+# The control's one-time install of rustup itself: the wait for the lock the
+# other control leg may hold while it installs, and the installer's own run.
+readonly CONTROL_LOCK_WAIT_S=300
+readonly CONTROL_BOOTSTRAP_TIMEOUT_S=300
 readonly SEAMS="PROOF_LEG_TEST_ACCOUNT_HOME PROOF_LEG_TEST_OFFSET_S PROOF_LEG_TEST_WAIT_S"
 readonly COMMAND_NAMES="path_build path_test path_fmt path_clippy proxy_build proxy_test proxy_fmt proxy_clippy"
 
@@ -455,7 +459,7 @@ cmd_use() {
 
 cmd_control() {
   local home cargo_home rustup init channel="" components="" toolchain="" resolved line item
-  local errored=no rename_error=no first_error="" rc out cargo_bin integrity reproduced lock_fd verify_out
+  local errored=no rename_error=no listed=no first_error="" rc out cargo_bin integrity reproduced lock_fd verify_out
   local -a comps=()
   run_paths
   which_leg
@@ -485,7 +489,7 @@ cmd_control() {
   # job. Installing rustup itself is not the recipe under test, so it happens
   # once, under a lock, before the legs meet.
   exec {lock_fd}>>"$RUN_DIR/control/bootstrap.lock"
-  flock -x -w 300 "$lock_fd" || die "control: the bootstrap lock was not free within 300s."
+  flock -x -w "$CONTROL_LOCK_WAIT_S" "$lock_fd" || die "control: the bootstrap lock was not free within ${CONTROL_LOCK_WAIT_S}s."
   if [ ! -x "$rustup" ]; then
     init="$RUNNER_TEMP/proof-control/rustup-init"
     mkdir -p -- "${init%/*}"
@@ -495,7 +499,7 @@ cmd_control() {
     # leg at this line, with no error line and the group left open.
     rc=0
     env -u RUSTUP_TOOLCHAIN RUSTUP_HOME="$home" CARGO_HOME="$cargo_home" \
-      "$init" -y --no-modify-path --profile minimal --default-toolchain none 2>&1 | sed -e 's/::/: :/g' || rc=$?
+      timeout -k 10 "$CONTROL_BOOTSTRAP_TIMEOUT_S" "$init" -y --no-modify-path --profile minimal --default-toolchain none 2>&1 | sed -e 's/::/: :/g' || rc=$?
     endgroup
     [ "$rc" -eq 0 ] || die "control: rustup-init failed (exit $rc) installing rustup into the shared scratch home $home, so the old recipe was not run."
     [ -x "$rustup" ] || die "control: rustup-init left no rustup at $rustup."
@@ -554,10 +558,17 @@ cmd_control() {
   esac
   log "control: the store's integrity check says: $verify_out"
   # The fault is reproduced only when this leg saw the incident's own
-  # signature: bin/cargo gone, a home the store's check refuses, or rustup's
-  # rename error. A rustup command that failed for another reason (no network,
-  # stopped at its bound) is errored=yes and NOT the fault.
-  if [ "$cargo_bin" = absent ] || [ "$integrity" = refused ] || [ "$rename_error" = yes ]; then
+  # signature. That is rustup's rename error, in any state of the home; or a
+  # home that CLAIMS the toolchain (its lib/rustlib/components lists a cargo-
+  # component) while bin/cargo is absent or the store's check refuses it.
+  # A home that never got the toolchain has no bin/cargo and is refused too,
+  # and that is not the incident: so a rustup command that failed for another
+  # reason (no network, stopped at its bound) in a home that lists no cargo
+  # component, or that left a listed toolchain sound, is errored=yes and
+  # fault_reproduced=no.
+  if grep -q '^cargo-' -- "$home/toolchains/$toolchain/lib/rustlib/components" 2>/dev/null; then listed=yes; fi
+  log "control: the home lists a cargo component for $toolchain: $listed"
+  if [ "$rename_error" = yes ] || { [ "$listed" = yes ] && { [ "$cargo_bin" = absent ] || [ "$integrity" = refused ]; }; }; then
     reproduced="yes"
   elif [ "$errored" = yes ]; then
     reproduced="no"

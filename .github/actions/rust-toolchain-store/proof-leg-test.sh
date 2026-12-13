@@ -38,7 +38,7 @@ VERDICT="$sut_dir/proof-verdict.py"
 
 # The number of cases this file defines. A case that silently stops running
 # makes the count differ and the run red.
-EXPECTED_CASES=88
+EXPECTED_CASES=90
 
 if ! command -v flock >/dev/null 2>&1; then
   echo "SKIPPED: flock is not on PATH here ($(uname -s)). proof-leg.sh is Linux-only;"
@@ -402,6 +402,10 @@ printf '%s\n' '[toolchain]' 'channel = "1.95.0"' 'components = ["clippy", "rustf
 cat > "$C/bin/rustup" <<'RUSTUP'
 #!/bin/sh
 echo "$*" >> "$RUSTUP_HOME/calls"
+if [ "${FAKE_CONTROL:-}" = network-all ]; then
+  echo "error: could not download file from 'https://static.rust-lang.org/x' to 'y': error sending request"
+  exit 1
+fi
 [ "$1" = component ] || exit 0
 case "${FAKE_CONTROL:-}" in
   break)
@@ -420,6 +424,9 @@ case "${FAKE_CONTROL:-}" in
     ;;
   silent-damage)
     rm -f "$RUSTUP_HOME"/toolchains/*/bin/cargo-clippy
+    ;;
+  cargo-gone)
+    rm -f "$RUSTUP_HOME"/toolchains/*/bin/cargo
     ;;
 esac
 exit 0
@@ -445,6 +452,13 @@ control_run() { # run-id rustc-body [extra env...]: with a home that holds the s
   "$T/bin/fake-install" "$home" 1.95.0 "$TRIPLE"
   cp "$C/bin/rustup" "$home/cargo/bin/rustup"
   if [ -n "$body" ]; then printf '#!/bin/sh\n%s\n' "$body" > "$home/toolchains/1.95.0-$TRIPLE/bin/rustc"; fi
+  control_legs "$id" "$@"
+}
+control_empty() { # run-id [extra env...]: with a home that holds the stand-in rustup and NO toolchain, as the real control's does
+  local id="$1" home="$BASE/$1-1/control/rustup"
+  shift
+  mkdir -p "$home/cargo/bin"
+  cp "$C/bin/rustup" "$home/cargo/bin/rustup"
   control_legs "$id" "$@"
 }
 control_notice() { sed -n 's/^::notice title=proof-control:://p' "$C/$1/log.$2"; }
@@ -496,11 +510,26 @@ case "$*" in
     chmod +x "$dest"
     exit 0
     ;;
+  *"/store.sh verify "*)
+    if [ "${FAKE_VERIFY:-}" = unknown ]; then
+      echo "stand-in: could not verify the home"
+      exit 3
+    fi
+    ;;
 esac
 exec "$REAL_BASH" "$@"
 BASH
 chmod +x "$C/fakebash/bash"
 control_legs 407 PATH="$C/fakebash:$PATH" REAL_BASH="$(command -v bash)"
+# Must fail on: an ordinary rustup failure in a home that never got the
+# toolchain annotated as the incident. Such a home has no bin/cargo and is
+# refused by the store's check, and neither is the fault there.
+control_empty 408 FAKE_CONTROL=network-all
+# Must fail on: bin/cargo gone from a toolchain the home lists not counted as
+# the fault. The store's check always refuses such a home, so its answer is
+# replaced by "could not judge" here (the same `bash` stand-in), which leaves
+# the bin/cargo clause as the only one that can decide.
+control_run 409 "" FAKE_CONTROL=cargo-gone FAKE_VERIFY=unknown PATH="$C/fakebash:$PATH" REAL_BASH="$(command -v bash)"
 wait
 last_out=$(cat "$C/406/log.a")
 check "(control) an installer that cannot be fetched fails the leg with an error line of its own (rc $(cat "$C/406/rc.a"))" '[ "$(cat "$C/406/rc.a")" = 1 ] && grep -q "^::error title=toolchain-store-proof::control: the pinned rustup-init could not be fetched (store.sh fetch-init exited 1)" "$C/406/log.a"'
@@ -508,8 +537,12 @@ check "(control) ...and nothing is installed or run" '[ ! -e "$BASE/406-1/contro
 last_out=$(cat "$C/407/log.a")
 check "(control) an installer that fails fails the leg with an error line of its own (rc $(cat "$C/407/rc.a"))" '[ "$(cat "$C/407/rc.a")" = 1 ] && grep -q "^::error title=toolchain-store-proof::control: rustup-init failed (exit 1) installing rustup into the shared scratch home $BASE/407-1/control/rustup" "$C/407/log.a"'
 check "(control) ...after the installer's own output, and the old recipe is not run" 'grep -Fq "error: the stand-in rustup-init failed" "$C/407/log.a" && ! grep -q "^::notice " "$C/407/log.a" && [ ! -e "$BASE/407-1/control/rustup/calls" ]'
-for id in 400 401 402 403 404 405 406 407; do pl PROOF_RUN_ID="$id" PROOF_RUN_ATTEMPT=1 bash "$SUT" cleanup > /dev/null 2>&1; done
-check "(control) cleanup removes each control run's directory" '[ -z "$(find "$BASE" -mindepth 1 -maxdepth 1 -name "40[0-7]-1")" ]'
+last_out=$(cat "$C/408/log.a")
+check "(control) a download error in a home with no toolchain is errored=yes and fault_reproduced=no, though bin/cargo is absent and the home refused" '[ "$(control_notice 408 a)" = "leg=a runner=fake-runner-a errored=yes cargo_bin=absent integrity=refused fault_reproduced=no first_error=rustup default 1.95.0 exited 1: error: could not download file from '"'"'https://static.rust-lang.org/x'"'"' to '"'"'y'"'"': error sending request" ]'
+last_out=$(cat "$C/409/log.a")
+check "(control) bin/cargo gone from a toolchain the home lists is the fault, by that clause alone" '[ "$(control_notice 409 a)" = "leg=a runner=fake-runner-a errored=no cargo_bin=absent integrity=unknown fault_reproduced=yes first_error=none" ]'
+for id in 400 401 402 403 404 405 406 407 408 409; do pl PROOF_RUN_ID="$id" PROOF_RUN_ATTEMPT=1 bash "$SUT" cleanup > /dev/null 2>&1; done
+check "(control) cleanup removes each control run's directory" '[ -z "$(find "$BASE" -mindepth 1 -maxdepth 1 -name "40[0-9]-1")" ]'
 last_out=""
 
 echo

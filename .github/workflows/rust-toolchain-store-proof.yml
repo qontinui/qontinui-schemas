@@ -232,12 +232,23 @@ jobs:
   # needs FOUR idle matching runners on the host (two otherwise). With fewer, a
   # control leg can take the runner a leg's peer needs, that leg finds no peer
   # inside its bound, and `verdict` refuses the run.
+  #
+  # `timeout-minutes: 60` is sized against proof-leg.sh's own bounds for a
+  # control leg, so a leg that reaches every one of them still writes its
+  # annotation. In seconds, for this repository's two components:
+  #   bootstrap   300 lock wait + 120 fetch + 310 installer            =  730
+  #   meet        600 wait for the peer + 20 offset                    =  620
+  #   old recipe  3 commands (default, 2 component add) x (180 + 10)   =  570
+  #   peer done   600 wait                                             =  600
+  #   judge       2 probes x (60 + 5)                                  =  130
+  # 2650 s, a little over 44 minutes, which leaves about 15 for the checkout
+  # and the steps around it. Each further component adds 190 s.
   control-a:
     name: control-a
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.control }}
     continue-on-error: true
     runs-on: [self-hosted, Linux, X64, "${{ inputs.host-label || 'qontinui-host-nilan' }}", ram-2g]
-    timeout-minutes: 30
+    timeout-minutes: 60
     env:
       PROOF_LEG: a
       PROOF_RUN_ID: ${{ github.run_id }}
@@ -256,7 +267,7 @@ jobs:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.control }}
     continue-on-error: true
     runs-on: [self-hosted, Linux, X64, "${{ inputs.host-label || 'qontinui-host-nilan' }}", ram-2g]
-    timeout-minutes: 30
+    timeout-minutes: 60
     env:
       PROOF_LEG: b
       PROOF_RUN_ID: ${{ github.run_id }}
