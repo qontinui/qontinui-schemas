@@ -52,11 +52,11 @@ This repository follows these conventions:
 
 ## CI & Merge Readiness
 
-A PR is ready to merge when every required workflow is green on the PR's HEAD commit. This repo's CI is small — three real merge gates plus three release-time workflows. Don't conflate them.
+A PR is ready to merge when every required workflow is green on the PR's HEAD commit. This repo's CI is small — six required checks (the three merge gates described below plus the three more listed under [Branch protection](#branch-protection)) plus three release-time workflows. Don't conflate them.
 
 ### Merge gates
 
-These must be green on your PR before merge:
+These three, and the three further required checks listed under [Branch protection](#branch-protection) (`Gitleaks Secret Detection`, `consumer-gate`, `provisioning-env-e2e-linux`), must be green on your PR before merge:
 
 - `commitlint.yml` — runs on every PR (`commitlint`). Hard-enforces conventional-commits via `@commitlint/config-conventional`. PRs with non-conforming commit messages must rewrite history before merge. (The *why* — release-please derives version bumps from these — lives in [`## Releasing`](#releasing).)
 - `rust-ci.yml` — `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo build --workspace --all-targets`, `cargo test --workspace` on `ubuntu-latest` (`rust-ci`). **Runs on every PR.** Its `pull_request:` trigger carries no path filter, deliberately: branch protection matches check-runs created by the `pull_request` event, so a path-filtered trigger that doesn't fire leaves the required check permanently "missing" and unsatisfiable short of admin bypass. The `paths:` list in that file (`Cargo.toml`, `Cargo.lock`, `rust/**`, `rust-runner-client/**`, `rust-vision-core/**`, `code-graph/**`, `fleet-nouns.toml` and `.github/scripts/fleet-nouns-portability.*` (validated only by a `rust/tests` test and this workflow's cross-engine step), `glossary/**` (validated only by `rust/tests/glossary_source.rs`), and the workflow file) filters the **push-to-`main`** trigger only — and it enumerates the whole cargo workspace, because a version that omitted two members once let a break land on `main` uncompiled.
@@ -200,7 +200,7 @@ When you legitimately need to merge a red PR — documented infrastructure block
 2. Click `Merge` on the PR. GitHub surfaces a "Bypass branch protections" prompt for org admins. Select "Bypass and merge."
 3. Note in the merge commit message which rule was bypassed and why.
 
-If a rule fires unexpectedly — e.g. a `.github/workflows/*.yml` job was renamed and the check context the ruleset pins no longer matches — update the ruleset, don't override repeatedly. Renaming a workflow job is a silent ruleset break: the ruleset references check contexts by name (`commitlint`, `rust-ci`, `check-drift`), and those names follow each workflow file's `jobs.<id>`. Sync the ruleset whenever those rename.
+If a rule fires unexpectedly — e.g. a `.github/workflows/*.yml` job was renamed and the check context the ruleset pins no longer matches — update the ruleset, don't override repeatedly. Renaming a workflow job is a silent ruleset break: the ruleset references check contexts by name (`commitlint`, `rust-ci`, `check-drift`, `Gitleaks Secret Detection`, `consumer-gate`, `provisioning-env-e2e-linux`), and those names follow each job's `name:` where it sets one (`secret-scan.yml`'s `gitleaks` job is named `Gitleaks Secret Detection`), otherwise its `jobs.<id>`. Sync the ruleset whenever those rename.
 
 #### release-please PRs always need admin-bypass
 
@@ -210,8 +210,8 @@ If a rule fires unexpectedly — e.g. a `.github/workflows/*.yml` job was rename
 
 - [ ] Local `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo build --workspace --all-targets`, `cargo test --workspace` pass on whatever you're authoring on
 - [ ] Commit messages conform to conventional-commits (`commitlint` will reject non-conforming ones)
-- [ ] `rust-ci` green if it ran (or didn't run because no Rust paths matched)
-- [ ] `check-drift` green if it ran (or didn't run because no schema paths matched)
+- [ ] `rust-ci` and `check-drift` green (both run on every PR)
+- [ ] `Gitleaks Secret Detection`, `consumer-gate` and `provisioning-env-e2e-linux` green (also required on every PR)
 - [ ] No open PR is doing the same work
 
 ## Releasing
