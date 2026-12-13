@@ -288,14 +288,25 @@ Current pin: `rustup-init` 1.29.3, published 2026-11-03.
 bash .github/actions/rust-toolchain-store/store.sh ensure     # install or reuse, from rust-toolchain.toml
 bash .github/actions/rust-toolchain-store/store.sh resolve    # print the request and its key; touches nothing
 bash .github/actions/rust-toolchain-store/store.sh verify --rustup-home <dir> --channel 1.95.0
+bash .github/actions/rust-toolchain-store/store.sh fetch-init --dest <dir>/rustup-init
 ```
+
+`fetch-init` downloads the pinned `rustup-init`, checks it against the literal
+and makes it executable; a file that differs is removed and never run. The
+destination must be named `rustup-init`, because the binary picks its role from
+its own name. The proof's control legs take the installer this way, so the pin
+is written in one place.
 
 `store-test.sh` is hermetic: no network, no rustup, no cargo. It runs in the
 required `rust-ci` job, prints `<n> cases, 0 failed`, and fails when the number
-of cases that ran differs from the number it defines.
+of cases that ran differs from the number it defines. The proof's two tests,
+`proof-verdict-test.py` and `proof-leg-test.sh`, run beside it under the same
+rule (see "The proof").
 
 ```sh
 bash .github/actions/rust-toolchain-store/store-test.sh
+python3 -I -B .github/actions/rust-toolchain-store/proof-verdict-test.py
+bash .github/actions/rust-toolchain-store/proof-leg-test.sh
 ```
 
 The helper has four **test seams**, environment variables that only
@@ -306,6 +317,148 @@ in place of the download; the digest check still applies),
 `action.yml` unsets all four before it calls the helper, and the helper refuses
 to start when one is set while `GITHUB_ACTIONS=true`. A workflow never sets
 them.
+
+## The proof
+
+The four points above are an argument. `.github/workflows/rust-toolchain-store-proof.yml`
+(`Rust toolchain store proof`) makes the thing happen on real runners and
+refuses any run in which it did not.
+
+### What a run shows
+
+Two jobs, `leg-a` and `leg-b`, run at once on two runners of one host, as that
+host's one Unix account. That is the condition of the 2026-12-12 incident. Each
+leg runs `proof-leg.sh`:
+
+1. **Meets the other leg.** It writes an arrival file under
+   `<account home>/.cache/qontinui-toolchain-proof/<run id>-<attempt>/legs/` and
+   waits up to 10 minutes for the other's. Both then sleep to one start
+   instant: the later arrival plus 20 seconds, which each computes from the
+   same two files. No peer in time fails the leg. It is never a pass.
+2. **Races the install.** Both call this action at that instant with
+   `store-root` set to `<run directory>/store`. The key is absent there, so
+   one leg installs a real toolchain with the real `rustup-init` and the other
+   waits on the key's lock and then reuses the entry.
+3. **Uses the entry at the same time.** The legs meet again and, at a second
+   common instant, each runs `cargo build`, `cargo test`, `cargo fmt --check`
+   and `cargo clippy -- -D warnings` on a copy of `proof-fixture/` (a crate
+   with a build script and no dependency): once by PATH, where `cargo` is the
+   entry's real binary, and once through the entry's own proxy with the real
+   binaries taken off PATH. Each pass has a target directory of its own under
+   the job's temp directory.
+4. **Tries a write.** `rustup component add rust-src` against the entry must
+   exit non-zero.
+5. **Emits evidence** as a job output, one JSON document: runner name,
+   hostname and boot id, account and its home, the entry path and its inode,
+   role, the instants of lock request, lock acquisition, install start and end
+   and use start and end, the entry's file digest before and after its use,
+   where `cargo` and `rustc` resolved, each cargo command's exit code, and the
+   write attempt's exit code and first error line.
+
+The file digest is one sha256 over every directory, file and symlink in the
+entry: type, mode and modification time of each, the size and content sha256 of
+every regular file, and every link target. All content is hashed, about 630 MiB
+twice per leg.
+
+### What the verdict requires
+
+`verdict` runs `proof-verdict.py` on the two documents. It prints one row per
+check, `PASS` or `FAIL` with both legs' values, and exits 0 only when every row
+passes:
+
+| Row | Requires |
+|---|---|
+| both legs reported | each leg's evidence is present, JSON, and that leg's |
+| both leg jobs succeeded | each leg job's own result is `success` |
+| the evidence is from this run | both documents name this run id and attempt |
+| two different runner names | the legs did not share a runner |
+| one host | one hostname and one kernel boot id |
+| one account | one account name and one home |
+| exactly one leg installed | roles are one `installed` and one `reused` |
+| the waiter asked for the lock before the install ended | it was a race, not a late arrival |
+| the waiter got the lock only after the install ended | the lock excluded it for the whole install |
+| the use windows overlap | the later start is before the earlier end |
+| one entry | one path and one inode |
+| the entry is inside the scratch store | under `<run directory>/store/entries/`, by path component |
+| RUSTUP_HOME is the entry | what the action exported is what was used |
+| cargo resolved inside the entry | under the entry's `toolchains/`: the real binary, not a proxy |
+| rustc resolved inside the entry | the same |
+| the entry digest is equal across legs | both legs read the same bytes |
+| the entry digest is unchanged by use | before equals after, in each leg |
+| the write attempt failed in both legs | non-zero, and not a timeout |
+| every cargo command succeeded in both legs | all eight ran and exited 0 |
+
+Evidence that is missing or of the wrong type fails the row that needs it. A
+leg that failed, was skipped or was cancelled leaves no evidence, so the run is
+refused. A refused run is red and says so: it means the run did not demonstrate
+the property, which is not evidence that the store is unsafe.
+
+### Reading a run
+
+The `verdict` job's log holds the table. Its check run carries one annotation:
+
+```
+::notice title=proof-verdict::conclusion=proved run=<id>-<attempt> runners=<a>,<b> host=<h> roles=<a>,<b> use_windows=<start>-<end>,<start>-<end> checks=19/19 first_failed=none
+```
+
+`conclusion` is `proved` or `refused`; `first_failed` names the first row that
+failed. Each leg's check run also carries the action's own `toolchain-store`
+annotation, with its role and its lock wait.
+
+### Running it
+
+It runs on a pull request that touches this directory or the workflow, and by
+dispatch:
+
+```sh
+gh workflow run "Rust toolchain store proof" --repo qontinui/qontinui-schemas --ref main
+gh workflow run "Rust toolchain store proof" --repo qontinui/qontinui-schemas --ref main -f host-label=<a label that names one host>
+gh workflow run "Rust toolchain store proof" --repo qontinui/qontinui-schemas --ref main -f control=true
+```
+
+`host-label` defaults to `qontinui-host-nilan`. The legs need two idle runners
+that carry `self-hosted`, `Linux`, `X64`, that label and `ram-2g`, and the
+first install needs `static.rust-lang.org`. It has no push trigger and no
+schedule, and it is not a required check. To repeat a run, re-run **all** jobs:
+a re-run of the failed jobs alone gives one leg a new attempt with no peer.
+
+### The control
+
+With `control=true` two more legs, `control-a` and `control-b`, run the recipe
+the incident's jobs ran (`rustup default <channel>`, then `rustup component
+add` once per component) at one instant against **one** scratch rustup home,
+`<run directory>/control/rustup`, never the account's. Each reports a
+`proof-control` annotation: whether a command errored and its first error line,
+whether `bin/cargo` exists afterwards, and what this action's own integrity
+check says of the home. A command that has not returned after three minutes is
+stopped and reported as an error. When nothing went wrong the annotation reads
+`fault_reproduced=not reproduced in this attempt`. One clean attempt shows
+nothing about that recipe. The control legs carry `continue-on-error`, and
+`verdict` does not read them, so they never change the run's conclusion.
+
+### State neutrality
+
+A run writes outside its jobs' temp directories in one place only, its own run
+directory. `cleanup` runs last, whatever the other jobs did, removes exactly
+that directory and prints the parent's listing. A cleanup that fails is red.
+The parent, `<account home>/.cache/qontinui-toolchain-proof/`, stays, empty.
+Each leg first removes run directories older than two days, so a run whose
+cleanup never ran leaves nothing for long. The account's real store, its
+`~/.rustup` and its `~/.cargo` are never read or written: the legs move `HOME`,
+`TMPDIR` and `CARGO_HOME` under the job's temp directory, and a leg refuses an
+entry that is not under its run's scratch store.
+
+### Its tests
+
+`proof-verdict-test.py` feeds the checker literal evidence: a good pair, which
+must be accepted, and every shape it must refuse, each of which must fail at
+the row that names it. `proof-leg-test.sh` covers the sweep's filter, the
+cleanup's path guard, the digest, the start instant and the no-peer failure,
+then runs two whole legs at once against a stand-in toolchain and hands their
+evidence to the checker. Both are hermetic and run in the required `rust-ci`
+job. `proof-leg.sh` has three test seams (`PROOF_LEG_TEST_ACCOUNT_HOME`,
+`PROOF_LEG_TEST_OFFSET_S`, `PROOF_LEG_TEST_WAIT_S`) and refuses to start when
+one is set while `GITHUB_ACTIONS=true`.
 
 ## Repairing by hand
 
