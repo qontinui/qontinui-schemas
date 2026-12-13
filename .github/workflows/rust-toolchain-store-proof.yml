@@ -1,0 +1,291 @@
+name: Rust toolchain store proof
+
+# Shows, on real runners, what .github/actions/rust-toolchain-store claims: two
+# jobs at once, as one Unix account on one host, cannot corrupt each other's
+# toolchain. Two legs land on two runners of one host, meet through a run
+# directory under the account's home, race a real first install of a real
+# toolchain into a SCRATCH store, then build, test, format-check and lint a
+# fixture crate from the one sealed entry at the same moment. `verdict` judges
+# the two legs' evidence and refuses any run that did not actually do that: a
+# leg that never reported, one runner twice, two hosts, no race, windows that
+# do not overlap. A refused run is red. It is never a pass.
+#
+# The action's README ("The proof") is the long form. Plan:
+# 2026-12-13-nilan-ci-runners-share-one-rustup-home-so-concurrent-jobs-corrupt-the-toolchain,
+# Phase 2.
+#
+# Triggers:
+#   pull_request, only for a change to the action or to this file. The legs
+#     run for a same-repo pull request only; on a fork they are skipped and
+#     `verdict` refuses the run.
+#   workflow_dispatch, with the host to prove it on and the optional control.
+#   NO push trigger: coord reads a failing push run on main as main-red and
+#     holds the train, and this run depends on two free runners of one host and
+#     on static.rust-lang.org. NO schedule: scheduling stays inside Qontinui.
+#
+# This workflow is not a required check. To repeat a run, re-run ALL jobs: a
+# re-run of the failed jobs alone gives one leg a new attempt and no peer, and
+# `verdict` refuses evidence from two different attempts.
+#
+# No path in this file is built from the runner's name
+# (.github/scripts/ci-cache-slot-test.sh refuses that in every workflow). A leg
+# reads the name inside proof-leg.sh, as evidence only.
+
+on:
+  pull_request:
+    paths:
+      - ".github/actions/rust-toolchain-store/**"
+      - ".github/workflows/rust-toolchain-store-proof.yml"
+  workflow_dispatch:
+    inputs:
+      host-label:
+        description: >-
+          The runner label that names ONE host. Both legs, the control legs and
+          the cleanup run on runners carrying it.
+        type: string
+        required: false
+        default: qontinui-host-nilan
+      control:
+        description: >-
+          Also run two control legs: the old recipe (rustup default, rustup
+          component add) at one instant against one scratch rustup home. They
+          never change this run's conclusion.
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+# One run per ref at a time, and a newer one waits: a run in progress holds a
+# scratch store and two runners, and cancelling it would leave its directory
+# for the next run's sweep.
+concurrency:
+  group: rust-toolchain-store-proof-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # ── The two legs ────────────────────────────────────────────────────────
+  #
+  # Two jobs of one run, queued together, on runners that carry the host's
+  # label: a runner runs one job at a time, so they land on two runners, and
+  # the label keeps both on one host. Neither is taken on trust. Each leg waits
+  # for the other before it starts, and `verdict` reads both runner names and
+  # the host from the evidence.
+  #
+  # The legs are the same job twice. They are spelled out, not a matrix, so
+  # each has a job output of its own for `verdict` to read.
+  #
+  # `ram-2g` is the smallest memory class the host's runners carry: the fixture
+  # crate has no dependency and the leg caps cargo at two jobs.
+  leg-a:
+    name: leg-a
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: [self-hosted, Linux, X64, "${{ inputs.host-label || 'qontinui-host-nilan' }}", ram-2g]
+    timeout-minutes: 20
+    env:
+      PROOF_LEG: a
+      PROOF_RUN_ID: ${{ github.run_id }}
+      PROOF_RUN_ATTEMPT: ${{ github.run_attempt }}
+    outputs:
+      evidence: ${{ steps.use.outputs.evidence }}
+    steps:
+      # persist-credentials: false because no step needs git auth, and on a
+      # self-hosted runner .git/config outlives the job.
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      # Moves HOME, TMPDIR and CARGO_HOME under $RUNNER_TEMP, removes proof
+      # directories a cancelled run left more than two days ago, then waits up
+      # to 10 minutes for the other leg and sleeps to the start instant both
+      # compute. No peer is a failure.
+      - name: Meet the other leg
+        id: rendezvous
+        shell: bash
+        run: bash .github/actions/rust-toolchain-store/proof-leg.sh rendezvous
+
+      # The action under test, with its store root in this run's directory.
+      # The key is absent there, so the two legs race a real first install.
+      # The guard is belt and braces: an empty store-root would mean the
+      # account's real store, and a leg must never race for that.
+      - name: Rust toolchain, from a scratch store both legs race for
+        id: store
+        if: ${{ steps.rendezvous.outputs.store-root != '' }}
+        uses: ./.github/actions/rust-toolchain-store
+        with:
+          store-root: ${{ steps.rendezvous.outputs.store-root }}
+          lock-wait: "300"
+
+      # Meets the other leg again, then at a second common instant runs cargo
+      # build, test, fmt --check and clippy on the fixture crate by PATH and
+      # through the entry's proxy, tries `rustup component add rust-src`
+      # against the entry (it must fail), and emits the evidence document.
+      - name: Use the entry at the same time as the other leg
+        id: use
+        shell: bash
+        env:
+          PROOF_ENTRY: ${{ steps.store.outputs.entry }}
+          PROOF_TOOLCHAIN_BIN: ${{ steps.store.outputs.toolchain-bin }}
+          PROOF_TOOLCHAIN: ${{ steps.store.outputs.toolchain }}
+          PROOF_KEY: ${{ steps.store.outputs.key }}
+          PROOF_ROLE: ${{ steps.store.outputs.role }}
+          PROOF_LOCK_REQUESTED_MS: ${{ steps.store.outputs.lock-requested-ms }}
+          PROOF_LOCK_ACQUIRED_MS: ${{ steps.store.outputs.lock-acquired-ms }}
+          PROOF_INSTALL_STARTED_MS: ${{ steps.store.outputs.install-started-ms }}
+          PROOF_INSTALL_ENDED_MS: ${{ steps.store.outputs.install-ended-ms }}
+          PROOF_STAGING: ${{ steps.store.outputs.staging }}
+        run: bash .github/actions/rust-toolchain-store/proof-leg.sh use
+
+  leg-b:
+    name: leg-b
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: [self-hosted, Linux, X64, "${{ inputs.host-label || 'qontinui-host-nilan' }}", ram-2g]
+    timeout-minutes: 20
+    env:
+      PROOF_LEG: b
+      PROOF_RUN_ID: ${{ github.run_id }}
+      PROOF_RUN_ATTEMPT: ${{ github.run_attempt }}
+    outputs:
+      evidence: ${{ steps.use.outputs.evidence }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Meet the other leg
+        id: rendezvous
+        shell: bash
+        run: bash .github/actions/rust-toolchain-store/proof-leg.sh rendezvous
+
+      - name: Rust toolchain, from a scratch store both legs race for
+        id: store
+        if: ${{ steps.rendezvous.outputs.store-root != '' }}
+        uses: ./.github/actions/rust-toolchain-store
+        with:
+          store-root: ${{ steps.rendezvous.outputs.store-root }}
+          lock-wait: "300"
+
+      - name: Use the entry at the same time as the other leg
+        id: use
+        shell: bash
+        env:
+          PROOF_ENTRY: ${{ steps.store.outputs.entry }}
+          PROOF_TOOLCHAIN_BIN: ${{ steps.store.outputs.toolchain-bin }}
+          PROOF_TOOLCHAIN: ${{ steps.store.outputs.toolchain }}
+          PROOF_KEY: ${{ steps.store.outputs.key }}
+          PROOF_ROLE: ${{ steps.store.outputs.role }}
+          PROOF_LOCK_REQUESTED_MS: ${{ steps.store.outputs.lock-requested-ms }}
+          PROOF_LOCK_ACQUIRED_MS: ${{ steps.store.outputs.lock-acquired-ms }}
+          PROOF_INSTALL_STARTED_MS: ${{ steps.store.outputs.install-started-ms }}
+          PROOF_INSTALL_ENDED_MS: ${{ steps.store.outputs.install-ended-ms }}
+          PROOF_STAGING: ${{ steps.store.outputs.staging }}
+        run: bash .github/actions/rust-toolchain-store/proof-leg.sh use
+
+  # ── The verdict ─────────────────────────────────────────────────────────
+  #
+  # Runs whatever the legs did (`always()`), and on a hosted machine: it needs
+  # python3 and the two evidence documents and nothing of the host, this
+  # repository is public so the minutes are free, and a judge that does not
+  # run on the host it judges cannot be held up by it. A leg that failed, was
+  # skipped (a fork pull request) or was cancelled leaves an empty output, and
+  # the checker refuses the run for it. The table is in this job's log, and one
+  # `proof-verdict` annotation on its check run carries the conclusion, both
+  # runner names, the roles and the use windows.
+  verdict:
+    name: verdict
+    needs: [leg-a, leg-b]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github/actions/rust-toolchain-store
+          persist-credentials: false
+
+      - name: Judge the two legs' evidence
+        shell: bash
+        env:
+          PROOF_EVIDENCE_A: ${{ needs.leg-a.outputs.evidence }}
+          PROOF_EVIDENCE_B: ${{ needs.leg-b.outputs.evidence }}
+          PROOF_RESULT_A: ${{ needs.leg-a.result }}
+          PROOF_RESULT_B: ${{ needs.leg-b.result }}
+          PROOF_RUN: ${{ github.run_id }}-${{ github.run_attempt }}
+        run: python3 -I -B .github/actions/rust-toolchain-store/proof-verdict.py
+
+  # ── The control: the old recipe, on dispatch only ───────────────────────
+  #
+  # Two more legs run what coord's `Ensure Rust toolchain` step ran on
+  # 2026-12-12 (`rustup default`, then `rustup component add` per component)
+  # at one instant against ONE scratch rustup home in the run directory, never
+  # the account's, and report what it left as a `proof-control` annotation. A
+  # run that does not reproduce the fault says "not reproduced in this
+  # attempt": one clean attempt shows nothing about the recipe.
+  #
+  # They never change this run's conclusion: job-level `continue-on-error`,
+  # and `verdict` does not need them.
+  control-a:
+    name: control-a
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.control }}
+    continue-on-error: true
+    runs-on: [self-hosted, Linux, X64, "${{ inputs.host-label || 'qontinui-host-nilan' }}", ram-2g]
+    timeout-minutes: 30
+    env:
+      PROOF_LEG: a
+      PROOF_RUN_ID: ${{ github.run_id }}
+      PROOF_RUN_ATTEMPT: ${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: The old recipe against one shared scratch home
+        shell: bash
+        run: bash .github/actions/rust-toolchain-store/proof-leg.sh control
+
+  control-b:
+    name: control-b
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.control }}
+    continue-on-error: true
+    runs-on: [self-hosted, Linux, X64, "${{ inputs.host-label || 'qontinui-host-nilan' }}", ram-2g]
+    timeout-minutes: 30
+    env:
+      PROOF_LEG: b
+      PROOF_RUN_ID: ${{ github.run_id }}
+      PROOF_RUN_ATTEMPT: ${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: The old recipe against one shared scratch home
+        shell: bash
+        run: bash .github/actions/rust-toolchain-store/proof-leg.sh control
+
+  # ── State neutrality ────────────────────────────────────────────────────
+  #
+  # Removes exactly this run's directory under the account's home, whatever
+  # the other jobs did, and prints the listing that shows it gone. It runs
+  # last (it needs every job that writes there) and on the same host. A
+  # cleanup that fails is RED: leaving nothing behind is part of what this run
+  # owes the host. The parent directory itself stays, empty: removing it could
+  # take it from under another run's leg.
+  cleanup:
+    name: cleanup
+    needs: [leg-a, leg-b, verdict, control-a, control-b]
+    if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: [self-hosted, Linux, X64, "${{ inputs.host-label || 'qontinui-host-nilan' }}", ram-2g]
+    timeout-minutes: 10
+    env:
+      PROOF_RUN_ID: ${{ github.run_id }}
+      PROOF_RUN_ATTEMPT: ${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github/actions/rust-toolchain-store
+          persist-credentials: false
+
+      - name: Remove this run's directory and show it gone
+        shell: bash
+        run: bash .github/actions/rust-toolchain-store/proof-leg.sh cleanup

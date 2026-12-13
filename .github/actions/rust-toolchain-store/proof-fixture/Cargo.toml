@@ -1,0 +1,17 @@
+# The crate each leg of the toolchain store's proof builds, tests, format-checks
+# and lints (proof-leg.sh, `use`). It has a build script, so a leg compiles and
+# RUNS a host program as well as a library, and no dependency, so it builds with
+# no registry and no network.
+#
+# Not part of this repository's workspace: the empty [workspace] table below
+# makes it a workspace of its own, so cargo never looks further up for one, and
+# the repository's root manifest does not list it. A leg builds a COPY of this
+# directory under its job's own temp directory.
+[package]
+name = "toolchain-store-proof-fixture"
+version = "0.0.0"
+edition = "2021"
+publish = false
+build = "build.rs"
+
+[workspace]

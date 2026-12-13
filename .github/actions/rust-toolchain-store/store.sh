@@ -28,11 +28,18 @@
 #   store.sh ensure  [request options] [--store-root DIR] [--lock-wait SECS]
 #   store.sh resolve [request options]
 #   store.sh verify  --rustup-home DIR [request options]
+#   store.sh fetch-init --dest DIR/rustup-init
 # Request options: --toolchain-file FILE (default rust-toolchain.toml),
 #   --channel C, --components "a, b", --targets "t, u", --profile P.
 #   With --channel the toolchain file is NOT read: the request is the options
 #   alone. Without it the file supplies the request and a non-empty
 #   --components, --targets or --profile replaces that one field.
+#
+# `fetch-init` downloads the pinned rustup-init to a file named rustup-init,
+# checks it against the sha256 literal below and makes it executable; a file
+# that differs is removed and never run. It is how a caller that needs the
+# installer itself (the proof's control legs) takes this file's pin instead of
+# carrying a second one.
 #
 # `ensure` is what action.yml runs. It prints exactly one line
 #   toolchain-store: key=… entry=… role=… lock_wait_ms=… verified_files=… rustc=… cargo=… runner=…
@@ -100,7 +107,7 @@ now_ms() { date +%s%3N; }
 # ── the request ─────────────────────────────────────────────────────────────
 
 OPT_FILE="" OPT_CHANNEL="" OPT_COMPONENTS="" OPT_TARGETS="" OPT_PROFILE=""
-OPT_STORE_ROOT="" OPT_LOCK_WAIT="" OPT_RUSTUP_HOME=""
+OPT_STORE_ROOT="" OPT_LOCK_WAIT="" OPT_RUSTUP_HOME="" OPT_DEST=""
 CHANNEL="" PROFILE="" COMPONENTS="" TARGETS="" TRIPLE="" TOOLCHAIN="" KEY=""
 F_CHANNEL="" F_PROFILE="" F_COMPONENTS="" F_TARGETS=""
 
@@ -732,6 +739,20 @@ cmd_verify() {
   fi
 }
 
+cmd_fetch_init() {
+  local tool
+  [ -n "$OPT_DEST" ] || die "fetch-init needs --dest."
+  # The binary picks its role from its own name, so the file must have it.
+  [ "${OPT_DEST##*/}" = rustup-init ] || die "fetch-init --dest must name a file called rustup-init; got '$OPT_DEST'."
+  [ -d "$(dirname -- "$OPT_DEST")" ] || die "fetch-init: the directory of '$OPT_DEST' does not exist."
+  for tool in curl sha256sum; do
+    command -v "$tool" >/dev/null 2>&1 || die_host "it lacks '$tool'."
+  done
+  host_triple
+  fetch_rustup_init "$OPT_DEST"
+  echo "rustup-init $RUSTUP_INIT_VERSION for $TRIPLE is at $OPT_DEST (sha256 matches the pin)"
+}
+
 cleanup() {
   # A staging directory this process created and did not publish. The lock is
   # still held here (the fd closes when the shell exits), so it is ours.
@@ -758,6 +779,7 @@ main() {
       --store-root) OPT_STORE_ROOT="${2-}"; shift 2 || die "$1 needs a value." ;;
       --lock-wait) OPT_LOCK_WAIT="${2-}"; shift 2 || die "$1 needs a value." ;;
       --rustup-home) OPT_RUSTUP_HOME="${2-}"; shift 2 || die "$1 needs a value." ;;
+      --dest) OPT_DEST="${2-}"; shift 2 || die "$1 needs a value." ;;
       *) die "unknown argument '$1'." ;;
     esac
   done
@@ -765,7 +787,8 @@ main() {
     ensure) trap cleanup EXIT; cmd_ensure ;;
     resolve) cmd_resolve ;;
     verify) cmd_verify ;;
-    *) die "usage: store.sh ensure|resolve|verify [options]; see the header of this file." ;;
+    fetch-init) cmd_fetch_init ;;
+    *) die "usage: store.sh ensure|resolve|verify|fetch-init [options]; see the header of this file." ;;
   esac
 }
 

@@ -302,6 +302,28 @@ jobs:
         shell: bash
         run: bash .github/actions/rust-toolchain-store/store-test.sh
 
+      # The checker that judges the store's two-runner proof
+      # (.github/workflows/rust-toolchain-store-proof.yml) is itself checked
+      # here, on every pull request: one good pair of evidence documents is
+      # accepted, and every shape it must refuse (one runner twice, two hosts,
+      # windows that do not overlap, two installers or none, a changed digest,
+      # cargo outside the entry, a write that succeeded, a missing leg, and the
+      # rest) is refused at the row that names it. Literal evidence, standard
+      # library only, under a second.
+      - name: Toolchain store proof verdict tests
+        shell: bash
+        run: python3 -I -B .github/actions/rust-toolchain-store/proof-verdict-test.py
+
+      # The proof's leg script: its stale sweep removes only old run
+      # directories, its cleanup removes exactly one, its file digest moves
+      # with any byte, mode, time or link, two legs compute one start instant
+      # and a leg with no peer fails; then one whole run of two legs at once
+      # against a stand-in toolchain, whose evidence the verdict accepts.
+      # Hermetic: no network, no rustup, no cargo. Seconds, Linux only (flock).
+      - name: Toolchain store proof leg tests
+        shell: bash
+        run: bash .github/actions/rust-toolchain-store/proof-leg-test.sh
+
       # SELF-HOSTED ONLY (`route` put this job on the pool). What a hosted VM
       # hands every job and a persistent, shared host has to be told:
       #

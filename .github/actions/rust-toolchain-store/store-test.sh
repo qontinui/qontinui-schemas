@@ -28,7 +28,7 @@ SUT="${RUST_TOOLCHAIN_STORE_SUT:-$here/store.sh}"
 
 # The number of cases this file defines. A case that silently stops running
 # (an early `continue`, a deleted block) makes the count differ and the run red.
-EXPECTED_CASES=104
+EXPECTED_CASES=110
 
 if ! command -v flock >/dev/null 2>&1; then
   echo "SKIPPED: flock is not on PATH here ($(uname -s)). store.sh is Linux-only;"
@@ -360,6 +360,27 @@ last_out=$(env -u GITHUB_ACTIONS -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT -
 check "(digest) a rustup-init whose digest differs is refused (rc=$rc)" '[ "$rc" != 0 ] && printf "%s\n" "$last_out" | grep -Fq "does not match its pinned sha256 b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55. It was not run"'
 check "(digest) ...before it runs" '[ ! -e "$T/digest/RAN" ]'
 check "(digest) ...and nothing is published or left behind" '[ -z "$(ls -A "$R/entries")" ]'
+
+# ── fetch-init ──────────────────────────────────────────────────────────────
+# Must fail on: the installer handed to a caller without the digest check, or
+# under a name the binary would not recognise.
+F="$T/fetch"; mkdir -p "$F/in" "$F/out"
+printf '#!/bin/sh\necho not the pinned installer\n' > "$F/in/rustup-init"
+fetch_init() { # destination
+  env -u GITHUB_ACTIONS -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT -u RUNNER_NAME \
+    RUST_TOOLCHAIN_STORE_TEST_HOST_TRIPLE="$TRIPLE" RUST_TOOLCHAIN_STORE_TEST_INIT_FILE="$F/in/rustup-init" \
+    bash "$SUT" fetch-init --dest "$1" 2>&1
+}
+last_out=$(fetch_init "$F/out/rustup-init"); rc=$?
+check "(fetch-init) a rustup-init whose digest differs is refused (rc=$rc)" '[ "$rc" != 0 ] && printf "%s\n" "$last_out" | grep -Fq "does not match its pinned sha256 b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55. It was not run"'
+check "(fetch-init) ...and is not left at the destination" '[ ! -e "$F/out/rustup-init" ]'
+last_out=$(fetch_init "$F/out/installer"); rc=$?
+check "(fetch-init) a destination not named rustup-init is refused (rc=$rc)" '[ "$rc" != 0 ] && printf "%s\n" "$last_out" | grep -Fq "must name a file called rustup-init"'
+check "(fetch-init) ...before anything is written" '[ -z "$(ls -A "$F/out")" ]'
+last_out=$(fetch_init "$F/absent/rustup-init"); rc=$?
+check "(fetch-init) a destination whose directory does not exist is refused (rc=$rc)" '[ "$rc" != 0 ] && printf "%s\n" "$last_out" | grep -Fq "does not exist"'
+last_out=$(sut bash "$SUT" fetch-init 2>&1); rc=$?
+check "(fetch-init) no destination is refused (rc=$rc)" '[ "$rc" != 0 ] && printf "%s\n" "$last_out" | grep -Fq "fetch-init needs --dest"'
 
 # ── Evidence line ───────────────────────────────────────────────────────────
 # Must fail on: a call that prints the line or the annotation zero times or
