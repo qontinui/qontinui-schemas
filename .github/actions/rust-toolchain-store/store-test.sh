@@ -28,7 +28,7 @@ SUT="${RUST_TOOLCHAIN_STORE_SUT:-$here/store.sh}"
 
 # The number of cases this file defines. A case that silently stops running
 # (an early `continue`, a deleted block) makes the count differ and the run red.
-EXPECTED_CASES=110
+EXPECTED_CASES=153
 
 if ! command -v flock >/dev/null 2>&1; then
   echo "SKIPPED: flock is not on PATH here ($(uname -s)). store.sh is Linux-only;"
@@ -93,6 +93,9 @@ put() { # component file...
 }
 put "rustc-$triple" bin/rustc lib/librustc_driver.so
 printf '#!/bin/sh\necho "rustc %s (fixture)"\necho "release: %s"\n' "$channel" "$channel" > "$root/bin/rustc"
+# A rustc whose whole body the test supplies: one that answers from the
+# staging directory and not from the published name, or never answers.
+[ -z "${FAKE_RUSTC_BODY:-}" ] || printf '#!/bin/sh\n%s\n' "$FAKE_RUSTC_BODY" > "$root/bin/rustc"
 if [ "${FAKE_MODE:-}" = kill-parent ]; then
   # A job killed inside an install: the helper dies with the tree half written,
   # and this writer lives on for a moment, still holding the inherited lock.
@@ -452,6 +455,168 @@ took=$(( $(date +%s) - t0 ))
 check "(refuse) a lock that stays held fails the call at the bound (rc=$rc, ${took}s)" '[ "$rc" != 0 ] && [ "$took" -le 10 ]'
 check "(refuse) ...and prints who holds it" 'printf "%s\n" "$last_out" | grep -Fq "Last installer to hold it: pid=4242 runner=other-runner run=77 job=rust-ci since=2026-12-13T00:00:00Z"'
 check "(refuse) ...and nothing is published" '[ ! -e "$R/entries/$K95" ]'
+kill "${holders[-1]}" 2>/dev/null; wait "${holders[-1]}" 2>/dev/null
+
+# ── Damaged, or not verified ────────────────────────────────────────────────
+# Must fail on: an entry moved aside because a probe was stopped, was killed or
+# could not be started (jobs that verified it earlier are still building from
+# it), or an entry whose rustc RAN and answered wrongly being kept.
+#
+# The stand-in rustc exits with the status `timeout` reports for each of those
+# outcomes. One case below is killed by a real signal. A real wait at the
+# 60-second bound is not run here.
+R="$T/probe/store"; mkdir -p "$T/probe"
+E=(FAKE_COUNT_FILE="$T/probe/count")
+last_out=$(ensure "$R" --channel 1.95.0); rc=$?
+ent="$R/entries/$K95"; bin="$ent/toolchains/1.95.0-$TRIPLE/bin"
+inode=$(stat -c %i "$ent")
+check "(probe) the entry is installed (rc=$rc)" '[ "$rc" = 0 ] && [ "$(field "$last_out" role)" = installed ]'
+set_tool() { # name body: replace one of the published entry's binaries, keeping it sealed
+  chmod u+w "$bin"; rm -f "$bin/$1"
+  printf '#!/bin/sh\n%s\n' "$2" > "$bin/$1"
+  chmod 555 "$bin/$1"; chmod a-w "$bin"
+}
+left_in_place() { [ "$(stat -c %i "$ent")" = "$inode" ] && [ -z "$(find "$R/entries" -maxdepth 1 -name '.broken-*')" ] && [ "$(wc -l < "$T/probe/count")" = 1 ]; }
+for spec in "124:rustc -vV was stopped at its 60s bound (exit 124)" "137:rustc -vV was killed (exit 137)" \
+  "126:rustc -vV could not be started (exit 126)" "127:rustc -vV could not be started (exit 127)"; do
+  code=${spec%%:*}; why=${spec#*:}
+  set_tool rustc "exit $code"
+  last_out=$(ensure "$R" --channel 1.95.0); rc=$?
+  check "(probe) a rustc probe that exits $code fails the job with exit 3 (rc=$rc)" '[ "$rc" = 3 ]'
+  check "(probe) ...saying it could not verify, and why" 'printf "%s\n" "$last_out" | grep -Fq "could not verify the entry; it was left in place. Key $K95: $why"'
+  check "(probe) ...and the entry is left in place: same directory, nothing moved aside, no second install" 'left_in_place'
+done
+set_tool rustc 'kill -KILL $$'
+last_out=$(ensure "$R" --channel 1.95.0); rc=$?
+check "(probe) a rustc probe killed by a signal leaves the entry in place too (rc=$rc)" '[ "$rc" = 3 ] && printf "%s\n" "$last_out" | grep -Fq "rustc -vV was killed (exit 137)" && left_in_place'
+set_tool rustc 'echo "release: 1.95.0"'
+set_tool cargo 'exit 124'
+last_out=$(ensure "$R" --channel 1.95.0); rc=$?
+check "(probe) a cargo probe that is stopped leaves the entry in place (rc=$rc)" '[ "$rc" = 3 ] && printf "%s\n" "$last_out" | grep -Fq "it was left in place. Key $K95: cargo -V was stopped at its 60s bound (exit 124)." && left_in_place'
+last_out=$(sut bash "$SUT" verify --rustup-home "$ent" --channel 1.95.0 2>&1); rc=$?
+check "(probe) the verify subcommand exits 3 for it, and does not call the tree damaged (rc=$rc)" '[ "$rc" = 3 ] && printf "%s\n" "$last_out" | grep -Fq "could not verify $ent: cargo -V was stopped" && ! printf "%s\n" "$last_out" | grep -Fq "refused:"'
+set_tool cargo 'echo "cargo 1.95.0 (fixture)"'
+last_out=$(ensure "$R" --channel 1.95.0); rc=$?
+check "(probe) once the probes answer again the same entry is reused (rc=$rc)" '[ "$rc" = 0 ] && [ "$(field "$last_out" role)" = reused ] && left_in_place'
+# Evidence of damage still moves the entry aside.
+set_tool rustc 'echo "release: 1.94.0"'
+last_out=$(ensure "$R" --channel 1.95.0); rc=$?
+check "(probe) a rustc that RAN and reports another version is damage: the job installs again (rc=$rc)" '[ "$rc" = 0 ] && [ "$(field "$last_out" role)" = installed ] && [ "$(wc -l < "$T/probe/count")" = 2 ]'
+check "(probe) ...and the entry was moved aside, with the reason logged" '[ "$(find "$R/entries" -maxdepth 1 -name ".broken-$K95-*" | wc -l)" = 1 ] && printf "%s\n" "$last_out" | grep -Fq "entry failed verification (rustc reports release '"'"'1.94.0'"'"', not channel 1.95.0): moved aside to"'
+set_tool rustc 'echo "error: this compiler is broken"; exit 1'
+last_out=$(ensure "$R" --channel 1.95.0); rc=$?
+check "(probe) a rustc that RAN and failed in the ordinary way is damage too (rc=$rc)" '[ "$rc" = 0 ] && [ "$(field "$last_out" role)" = installed ] && [ "$(find "$R/entries" -maxdepth 1 -name ".broken-$K95-*" | wc -l)" = 2 ] && printf "%s\n" "$last_out" | grep -Fq "entry failed verification (rustc -vV ran and failed (exit 1): error: this compiler is broken): moved aside to"'
+chmod u+w "$bin"; chmod a-x "$bin/rustc"; chmod a-w "$bin"
+last_out=$(ensure "$R" --channel 1.95.0); rc=$?
+check "(probe) a rustc with no execute bit is damage, read from the file and not from a probe (rc=$rc)" '[ "$rc" = 0 ] && [ "$(field "$last_out" role)" = installed ] && printf "%s\n" "$last_out" | grep -Fq "entry failed verification (bin/rustc is not an executable file): moved aside to"'
+E=()
+
+# A fresh install that could not be verified is not published.
+R="$T/probe-fresh/store"; mkdir -p "$T/probe-fresh"
+E=(FAKE_RUSTC_BODY='exit 124')
+last_out=$(ensure "$R" --channel 1.95.0); rc=$?
+E=()
+check "(probe) a fresh install whose probe is stopped fails with exit 3 (rc=$rc)" '[ "$rc" = 3 ] && printf "%s\n" "$last_out" | grep -Fq "could not verify the fresh install of $K95: rustc -vV was stopped at its 60s bound (exit 124). Nothing was published"'
+check "(probe) ...and nothing is published or left behind" '[ -z "$(ls -A "$R/entries")" ]'
+
+# ── The post-publish verify ─────────────────────────────────────────────────
+# Must fail on: a job handed an entry that verified as a staging directory and
+# not under its published name. The stand-in rustc answers from the staging
+# path only.
+R="$T/postpublish/store"; mkdir -p "$T/postpublish"
+E=(FAKE_RUSTC_BODY='case "$0" in */.staging-*) echo "release: 1.95.0"; exit 0 ;; esac; echo "release: 0.0.0"')
+last_out=$(ensure "$R" --channel 1.95.0); rc=$?
+E=()
+check "(post-publish) an entry that stops verifying once published fails the job (rc=$rc)" '[ "$rc" = 1 ] && printf "%s\n" "$last_out" | grep -Fq "the entry just published for $K95 does not verify: rustc reports release '"'"'0.0.0'"'"', not channel 1.95.0."'
+check "(post-publish) ...and the job is handed nothing" '! printf "%s\n" "$last_out" | grep -q "^toolchain-store: "'
+R="$T/postpublish-stopped/store"; mkdir -p "$T/postpublish-stopped"
+E=(FAKE_RUSTC_BODY='case "$0" in */.staging-*) echo "release: 1.95.0"; exit 0 ;; esac; exit 124')
+last_out=$(ensure "$R" --channel 1.95.0); rc=$?
+E=()
+check "(post-publish) a probe stopped after publication fails the job with exit 3 (rc=$rc)" '[ "$rc" = 3 ] && printf "%s\n" "$last_out" | grep -Fq "could not verify the entry; it was left in place. Key $K95: rustc -vV was stopped at its 60s bound (exit 124)."'
+check "(post-publish) ...and the entry stays where it was published, with nothing moved aside" '[ -d "$R/entries/$K95" ] && [ "$(ls -A "$R/entries")" = "$K95" ] && ! printf "%s\n" "$last_out" | grep -q "^toolchain-store: "'
+
+# ── The manifest's paths ────────────────────────────────────────────────────
+# Must fail on: a manifest line that names a path outside the toolchain being
+# followed there. The file it names EXISTS, so only the path check refuses it.
+H="$T/unsafe/home"; mkdir -p "$H"
+"$T/bin/fake-install" "$H" 1.95.0 "$TRIPLE" minimal "" ""
+echo outside > "$H/toolchains/escaped"
+echo "file:../escaped" >> "$H/toolchains/1.95.0-$TRIPLE/lib/rustlib/manifest-cargo-$TRIPLE"
+last_out=$(sut bash "$SUT" verify --rustup-home "$H" --channel 1.95.0 2>&1); rc=$?
+check "(manifest) a manifest line that climbs out of the toolchain is refused (rc=$rc)" '[ "$rc" = 1 ] && printf "%s\n" "$last_out" | grep -Fq "manifest-cargo-$TRIPLE holds an unsafe path"'
+check "(manifest) ...although the file it names exists" '[ -f "$H/toolchains/1.95.0-$TRIPLE/../escaped" ]'
+
+# ── The lock file ───────────────────────────────────────────────────────────
+# Must fail on: a lock taken through a symlink, which would lock (and write
+# the installer's line into) a file outside the store.
+R="$T/locklink/store"; mkdir -p "$R/locks" "$T/locklink/outside"
+ln -s "$T/locklink/outside/target" "$R/locks/$K95.lock"
+last_out=$(ensure "$R" --channel 1.95.0); rc=$?
+check "(lock) a symlink in the lock file's place does not stop the call (rc=$rc)" '[ "$rc" = 0 ] && [ "$(field "$last_out" role)" = installed ]'
+check "(lock) ...the symlink is replaced by a file of the store's own" '[ -f "$R/locks/$K95.lock" ] && [ ! -L "$R/locks/$K95.lock" ]'
+check "(lock) ...and nothing is created or written where it pointed" '[ -z "$(ls -A "$T/locklink/outside")" ]'
+# Must fail on: a lock that was taken on a file no longer at the lock's path.
+# Two jobs would then each hold "the" lock, on two different files. The call
+# below waits on a held lock; the file is replaced under it; the holder lets go.
+R="$T/lockswap/store"; mkdir -p "$R/locks"
+L="$R/locks/$K95.lock"; : > "$L"
+hold "$L"
+( ensure "$R" --channel 1.95.0 --lock-wait 60 > "$T/lockswap/out"; echo "$?" > "$T/lockswap/rc" ) &
+waiter=$!
+# Until the call has the file open (a process other than the holder has a
+# descriptor on it), which it does before it asks for the lock. From then on
+# the lock it gets is on the file that is about to be moved away.
+opened_by_another() { # file holder-pid
+  local fd
+  for fd in /proc/[0-9]*/fd/*; do
+    case "$fd" in "/proc/$2/"*) continue ;; esac
+    if [ "$fd" -ef "$1" ]; then return 0; fi
+  done 2>/dev/null
+  return 1
+}
+seen=no
+for _ in $(seq 1 100); do
+  if opened_by_another "$L" "${holders[-1]}"; then seen=yes; break; fi
+  sleep 0.1
+done
+check "(lock) the call was waiting with the lock file open before it was replaced ($seen)" '[ "$seen" = yes ]'
+mv "$L" "$L.replaced"; : > "$L"
+kill "${holders[-1]}" 2>/dev/null; wait "${holders[-1]}" 2>/dev/null
+wait "$waiter"
+last_out=$(cat "$T/lockswap/out"); rc=$(cat "$T/lockswap/rc")
+check "(lock) a lock file replaced while the call waited for it fails the call (rc=$rc)" '[ "$rc" = 1 ] && printf "%s\n" "$last_out" | grep -Fq "the lock file $L was replaced while it was being taken."'
+check "(lock) ...and nothing is installed under a lock nobody else can see" '[ -z "$(ls -A "$R/entries")" ]'
+
+# ── Lists that span lines ───────────────────────────────────────────────────
+# Must fail on: a components or targets value written one name per line being
+# cut to its first line, which resolves to a narrower toolchain under another
+# key instead of a refusal.
+R="$T/lines/store"; mkdir -p "$T/lines"
+last_out=$(sut bash "$SUT" resolve --channel 1.95.0 --components $'clippy\nrustfmt' 2>&1); rc=$?
+check "(lines) --components holding a newline is refused (rc=$rc)" '[ "$rc" = 1 ] && printf "%s\n" "$last_out" | grep -Fq "the components value holds a line break. Write the components on one line, separated by commas; refused, because only its first line would be read."'
+check "(lines) ...and no key is printed for its first line" '! printf "%s\n" "$last_out" | grep -q "^key="'
+last_out=$(sut bash "$SUT" resolve --channel 1.95.0 --targets $'wasm32-unknown-unknown\r\nx86_64-pc-windows-msvc' 2>&1); rc=$?
+check "(lines) --targets holding a carriage return and a newline is refused (rc=$rc)" '[ "$rc" = 1 ] && printf "%s\n" "$last_out" | grep -Fq "the targets value holds a line break. Write the targets on one line, separated by commas; refused, because only its first line would be read."'
+last_out=$(sut bash "$SUT" resolve --channel 1.95.0 --components $'clippy\rrustfmt' 2>&1); rc=$?
+check "(lines) a lone carriage return is refused too (rc=$rc)" '[ "$rc" = 1 ] && printf "%s\n" "$last_out" | grep -Fq "the components value holds a line break."'
+last_out=$(sut bash "$SUT" resolve --toolchain-file "$P/supervisor.toml" --targets $'wasm32-unknown-unknown\n' 2>&1); rc=$?
+check "(lines) an input that replaces the file's field is refused the same way (rc=$rc)" '[ "$rc" = 1 ] && printf "%s\n" "$last_out" | grep -Fq "the targets value holds a line break."'
+# The action's inputs reach the helper as these same two options of `ensure`.
+last_out=$(ensure "$R" --channel 1.95.0 --components $'clippy\nrustfmt'); rc=$?
+check "(lines) the action's own call is refused before anything is created (rc=$rc)" '[ "$rc" = 1 ] && printf "%s\n" "$last_out" | grep -Fq "the components value holds a line break." && [ ! -e "$R" ]'
+
+# ── An account with no passwd entry ─────────────────────────────────────────
+# Must fail on: the host being named by nothing but "unexpected failure at
+# line N". A `getent` that finds no entry is put first on PATH; the helper's
+# own lookup is what runs.
+R="$T/nopasswd/store"; mkdir -p "$T/nopasswd/bin"
+printf '#!/bin/sh\nexit 2\n' > "$T/nopasswd/bin/getent"; chmod +x "$T/nopasswd/bin/getent"
+E=(PATH="$T/nopasswd/bin:$PATH")
+last_out=$(ensure "$R" --channel 1.95.0); rc=$?
+E=()
+check "(passwd) an account with no passwd entry is refused, naming the host (rc=$rc)" '[ "$rc" = 1 ] && printf "%s\n" "$last_out" | grep -Fq "has no passwd entry with a home directory. The HOST is at fault, not this change."'
+check "(passwd) ...by that message and not by the unexpected-failure trap, before anything is created" '! printf "%s\n" "$last_out" | grep -Fq "unexpected failure" && [ ! -e "$R" ]'
 last_out=""
 
 echo

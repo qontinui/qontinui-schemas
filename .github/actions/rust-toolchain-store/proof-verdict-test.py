@@ -30,7 +30,7 @@ SUT = os.environ.get("PROOF_VERDICT_SUT") or os.path.join(HERE, "proof-verdict.p
 
 # The number of cases this file defines. A case that silently stops running
 # makes the count differ and the run red.
-EXPECTED_CASES = 40
+EXPECTED_CASES = 41
 
 RUN = "9000000001-1"
 HOME = "/home/runner"
@@ -349,6 +349,8 @@ CASES = [
     Case("one entry path, two directories behind it", GOOD_A, with_(GOOD_B, entry_inode="2049:9175999"), {"one entry"}),
     Case("a RUSTUP_HOME that is not the entry", with_(GOOD_A, rustup_home="/home/runner/.rustup"), GOOD_B, {"RUSTUP_HOME is the entry"}),
     Case("a write attempt that timed out", with_(GOOD_A, write_rc=124), GOOD_B, {"the write attempt failed in both legs"}),
+    # `timeout -k` kills a command that ignores its first signal and exits 137.
+    Case("a write attempt that was killed at its bound", GOOD_A, with_(GOOD_B, write_rc=137), {"the write attempt failed in both legs"}),
     Case(
         "a cargo command that failed",
         GOOD_A,

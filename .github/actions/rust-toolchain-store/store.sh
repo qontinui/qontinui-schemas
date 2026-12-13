@@ -6,7 +6,8 @@
 # WHY. On 2026-12-12 five jobs on one host ran `rustup` at the same moment
 # against the account's one rustup home. Four rolled back while the fifth was
 # installing, and the home was left listing `cargo` as installed with
-# `bin/cargo` gone. Every Rust job on those runners failed for 3 h 37 min (plan
+# `bin/cargo` gone. Rust jobs on those runners failed from 13:35Z until the
+# toolchain was repaired by hand later that day (plan
 # 2026-12-13-nilan-ci-runners-share-one-rustup-home-so-concurrent-jobs-corrupt-the-toolchain).
 # Here no job runs rustup against a home another job can reach.
 #
@@ -27,7 +28,8 @@
 # USAGE (bash, Linux only; needs flock, curl, sha256sum, getent, GNU stat).
 #   store.sh ensure  [request options] [--store-root DIR] [--lock-wait SECS]
 #   store.sh resolve [request options]
-#   store.sh verify  --rustup-home DIR [request options]
+#   store.sh verify  --rustup-home DIR [request options]   (exit 1 damaged,
+#                                                           3 could not verify)
 #   store.sh fetch-init --dest DIR/rustup-init
 # Request options: --toolchain-file FILE (default rust-toolchain.toml),
 #   --channel C, --components "a, b", --targets "t, u", --profile P.
@@ -46,6 +48,14 @@
 # and the same line once more as a `::notice title=toolchain-store::` workflow
 # command. Under GitHub Actions it appends to $GITHUB_ENV, $GITHUB_PATH and
 # $GITHUB_OUTPUT; anywhere else it prints what it would have exported.
+#
+# EXIT STATUS. 0 on success. 1 for a refusal, a failed install, or a tree that
+# is damaged. 3 when a tree could NOT BE VERIFIED: its files are all there, and
+# `rustc -vV` or `cargo -V` was stopped at its time bound, was killed, or could
+# not be started. That says nothing about the tree, so an entry is left where
+# it is and only this job fails. An entry is moved aside on evidence of damage
+# alone: a missing directory, record or listed file, an unsafe manifest path,
+# or a rustc or cargo that ran and failed or reported another version.
 #
 # TEST SEAMS. store-test.sh sets these; action.yml unsets every one before it
 # calls this file, and this file refuses to start when one is set while
@@ -76,6 +86,10 @@ readonly STORE_SUBPATH=".cache/qontinui-rust-toolchains/v1"
 # 30 days is six times that.
 readonly EVICT_AGE_DAYS=30
 readonly DEFAULT_LOCK_WAIT_SECS=900
+# The bound on `rustc -vV` and on `cargo -V`, and the exit status of a call
+# whose tree could not be verified (see EXIT STATUS above).
+readonly PROBE_TIMEOUT_SECS=60
+readonly EXIT_UNVERIFIED=3
 readonly ENTRY_MANIFEST="toolchain-store.manifest"
 readonly SEAMS="RUST_TOOLCHAIN_STORE_TEST_INSTALLER RUST_TOOLCHAIN_STORE_TEST_INIT_FILE RUST_TOOLCHAIN_STORE_TEST_HOST_TRIPLE RUST_TOOLCHAIN_STORE_TEST_FSTYPE"
 
@@ -100,6 +114,11 @@ die_host() {
     "$(clean "${RUNNER_NAME:-unknown}")" "$(clean "$*")" >&2
   exit 1
 }
+# A tree whose probe gave no answer of its own. Nothing was moved or removed.
+die_unverified() {
+  printf '::error title=rust-toolchain-store could not verify::%s\n' "$(clean "$*")" >&2
+  exit "$EXIT_UNVERIFIED"
+}
 trap 'rc=$?; printf "::error title=rust-toolchain-store::unexpected failure (exit %s) at line %s\n" "$rc" "$LINENO" >&2' ERR
 
 now_ms() { date +%s%3N; }
@@ -116,6 +135,11 @@ normalize_list() { # label raw
   local label="$1" raw="$2" item
   local -a items=() good=()
   LIST=""
+  # `read` below takes one line. A value written one name per line would be cut
+  # to its first line and resolve to a narrower request under another key.
+  case "$raw" in
+    *$'\n'*|*$'\r'*) die "the ${label}s value holds a line break. Write the ${label}s on one line, separated by commas; refused, because only its first line would be read." ;;
+  esac
   IFS=$' \t,' read -ra items <<<"$raw" || true
   for item in "${items[@]}"; do
     [ -n "$item" ] || continue
@@ -281,10 +305,15 @@ version_matches_channel() { # reported-version
 # components and lib/rustlib/manifest-<component> lists that component's files
 # relative to the toolchain root. Every listed file must exist, every requested
 # component and target must be listed, and rustc and cargo must run and report
-# the channel. Returns 1 with VERIFY_WHY set; never exits, so it is safe under
-# `if`.
+# the channel. Never exits, so it is safe under `if` and `||`. Returns, with
+# VERIFY_WHY set:
+#   1  the tree is DAMAGED: something a record names is absent, a record is
+#      unreadable or unsafe, or rustc or cargo ran and failed or reported
+#      another version;
+#   2  the tree could NOT BE VERIFIED: every record and file is there, and a
+#      probe gave no answer of its own (see probe). The tree may be sound.
 verify_home() { # rustup-home published(0|1)
-  local home="$1" published="$2" root comps c want line rel manifest out version
+  local home="$1" published="$2" root comps c want line rel manifest version
   local -a wanted=() requested=()
   VERIFY_WHY="" VERIFIED_FILES=0 RUSTC_VERSION="" CARGO_VERSION=""
   LISTED_COMPONENTS=()
@@ -338,14 +367,6 @@ verify_home() { # rustup-home published(0|1)
   done
   if [ "$VERIFIED_FILES" -eq 0 ]; then VERIFY_WHY="the manifests list no file"; return 1; fi
   if [ ! -x "$home/cargo/bin/rustup" ]; then VERIFY_WHY="the entry's own cargo/bin/rustup is missing"; return 1; fi
-  if ! out=$(timeout 60 "$root/bin/rustc" -vV 2>&1); then VERIFY_WHY="rustc -vV did not run: ${out:0:300}"; return 1; fi
-  version=$(printf '%s\n' "$out" | sed -n 's/^release: //p' | head -n 1)
-  if ! version_matches_channel "$version"; then VERIFY_WHY="rustc reports release '$version', not channel $CHANNEL"; return 1; fi
-  RUSTC_VERSION=$version
-  if ! out=$(timeout 60 "$root/bin/cargo" -V 2>&1); then VERIFY_WHY="cargo -V did not run: ${out:0:300}"; return 1; fi
-  version=$(printf '%s\n' "$out" | awk 'NR == 1 { print $2 }')
-  if ! version_matches_channel "$version"; then VERIFY_WHY="cargo reports version '$version', not channel $CHANNEL"; return 1; fi
-  CARGO_VERSION=$version
   if [ "$published" -eq 1 ]; then
     # The record written at publish time must name this key: an entry is only
     # ever the tree that was verified and sealed under its own name.
@@ -354,7 +375,44 @@ verify_home() { # rustup-home published(0|1)
       return 1
     fi
   fi
+  # Every check on what is on disk comes before the first probe, so a tree
+  # that reaches a probe is one whose files are all present.
+  for want in rustc cargo; do
+    if [ ! -x "$root/bin/$want" ]; then VERIFY_WHY="bin/$want is not an executable file"; return 1; fi
+  done
+  probe "rustc -vV" "$root/bin/rustc" -vV || return "$?"
+  version=$(printf '%s\n' "$PROBE_OUT" | sed -n 's/^release: //p' | head -n 1)
+  if ! version_matches_channel "$version"; then VERIFY_WHY="rustc reports release '$version', not channel $CHANNEL"; return 1; fi
+  RUSTC_VERSION=$version
+  probe "cargo -V" "$root/bin/cargo" -V || return "$?"
+  version=$(printf '%s\n' "$PROBE_OUT" | awk 'NR == 1 { print $2 }')
+  if ! version_matches_channel "$version"; then VERIFY_WHY="cargo reports version '$version', not channel $CHANNEL"; return 1; fi
+  CARGO_VERSION=$version
   return 0
+}
+
+# Runs one of the toolchain's binaries under a time bound, its output in
+# PROBE_OUT. Returns 0 when it exited 0. Otherwise VERIFY_WHY is set and the
+# status says which kind of failure it was:
+#   1  it RAN and exited with a failure of its own. That is evidence about the
+#      tree.
+#   2  it gave no answer of its own: `timeout` stopped it at the bound (124),
+#      it was killed (137, which is also what an out-of-memory kill gives), or
+#      it could not be started (125, 126, 127: no process, no exec, no
+#      `timeout`). That is evidence about the machine at this moment, and none
+#      about the tree.
+PROBE_OUT=""
+probe() { # label command...
+  local label="$1" rc=0
+  shift
+  PROBE_OUT=$(timeout -k 5 "$PROBE_TIMEOUT_SECS" "$@" 2>&1) || rc=$?
+  case "$rc" in
+    0) return 0 ;;
+    124) VERIFY_WHY="$label was stopped at its ${PROBE_TIMEOUT_SECS}s bound (exit 124)"; return 2 ;;
+    137) VERIFY_WHY="$label was killed (exit 137)"; return 2 ;;
+    125|126|127) VERIFY_WHY="$label could not be started (exit $rc): ${PROBE_OUT:0:300}"; return 2 ;;
+    *) VERIFY_WHY="$label ran and failed (exit $rc): ${PROBE_OUT:0:300}"; return 1 ;;
+  esac
 }
 
 # ── the store ───────────────────────────────────────────────────────────────
@@ -368,7 +426,9 @@ account_home() {
   # directory, and the store must be the one place every job of the account
   # agrees on.
   local home
-  home=$(getent passwd "$(id -u)" | cut -d: -f6)
+  # `|| home=""`: getent exits non-zero for an account with no entry, and
+  # without it the pipeline would end the script before the message below.
+  home=$(getent passwd "$(id -u)" | cut -d: -f6) || home=""
   [ -n "$home" ] || die_host "the account (uid $(id -u)) has no passwd entry with a home directory."
   ACCOUNT_HOME=$home
 }
@@ -540,7 +600,11 @@ install_and_publish() {
   local stamp
   stamp=$(date +%s)
   if [ -e "$ENTRY" ] || [ -L "$ENTRY" ]; then
-    # A failing entry is renamed aside. It is never edited in place.
+    # A damaged entry is renamed aside. It is never edited in place. The
+    # caller comes here only on evidence of damage (verify_home returned 1, or
+    # the name is not a directory): jobs that verified this entry earlier may
+    # still be building from it, and a probe that gave no answer is no reason
+    # to take it from them.
     local aside
     aside=$(mktemp -u "$ENTRIES/.broken-$KEY-$stamp-XXXXXXXX")
     mv -T -- "$ENTRY" "$aside"
@@ -555,9 +619,13 @@ install_and_publish() {
   INSTALL_STARTED_MS=$(now_ms)
   log "installing $TOOLCHAIN (profile $PROFILE; components ${COMPONENTS:-none}; targets ${TARGETS:-none}) into ${STAGING##*/}"
   install_into_staging
-  if ! verify_home "$STAGING" 0; then
-    die "the fresh install of $KEY failed verification: $VERIFY_WHY. Nothing was published."
-  fi
+  local vrc=0
+  verify_home "$STAGING" 0 || vrc=$?
+  case "$vrc" in
+    0) ;;
+    2) die_unverified "could not verify the fresh install of $KEY: $VERIFY_WHY. Nothing was published; re-run the job." ;;
+    *) die "the fresh install of $KEY failed verification: $VERIFY_WHY. Nothing was published." ;;
+  esac
   write_entry_manifest "$STAGING"
   # Sealed before it is published, so no instant exists at which entries/<key>
   # is writable.
@@ -666,6 +734,21 @@ hand_over() {
   echo "::notice title=toolchain-store::$line"
 }
 
+# Verifies the published entry and decides what this job may do with it.
+# Returns 0 when it verifies and 1 when it is damaged, which only the holder of
+# the exclusive lock acts on. When it could not be verified the job ends here,
+# with the entry untouched: a probe that was stopped or could not start says
+# nothing about the entry.
+entry_verifies() {
+  local vrc=0
+  verify_home "$ENTRY" 1 || vrc=$?
+  case "$vrc" in
+    0) return 0 ;;
+    2) die_unverified "could not verify the entry; it was left in place. Key $KEY: $VERIFY_WHY. That is a fact about this machine at this moment, not about the entry, so the entry was neither moved aside nor replaced. Re-run the job." ;;
+    *) return 1 ;;
+  esac
+}
+
 cmd_ensure() {
   local tool wait_s
   for tool in flock curl sha256sum getent stat mktemp; do
@@ -688,7 +771,7 @@ cmd_ensure() {
   open_lock "$LOCK_FILE"
   LOCK_REQUESTED_MS=$(now_ms)
   take_lock -s
-  if [ -d "$ENTRY" ] && verify_home "$ENTRY" 1; then
+  if [ -d "$ENTRY" ] && entry_verifies; then
     ROLE=reused
     touch -- "$USED/$KEY"
   fi
@@ -699,14 +782,17 @@ cmd_ensure() {
     # published while this one waited is reused.
     open_lock "$LOCK_FILE"
     take_lock -x
-    if [ -d "$ENTRY" ] && verify_home "$ENTRY" 1; then
+    if [ -d "$ENTRY" ] && entry_verifies; then
       ROLE=reused
     else
       printf 'pid=%s runner=%s run=%s job=%s since=%s\n' "$$" "$(clean "${RUNNER_NAME:-none}")" \
         "${GITHUB_RUN_ID:-none}" "$(clean "${GITHUB_JOB:-none}")" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$LOCK_FILE"
       install_and_publish
       # A job reads a toolchain only from entries/<key>, after verifying it.
-      if ! verify_home "$ENTRY" 1; then
+      # The same rule as above: an entry that could not be verified ends the
+      # job and stays; one that is damaged ends the job too, and the next job
+      # moves it aside.
+      if ! entry_verifies; then
         die "the entry just published for $KEY does not verify: $VERIFY_WHY."
       fi
     fi
@@ -732,11 +818,13 @@ cmd_resolve() {
 cmd_verify() {
   [ -n "$OPT_RUSTUP_HOME" ] || die "verify needs --rustup-home."
   resolve_request
-  if verify_home "$OPT_RUSTUP_HOME" 0; then
-    echo "verified: $OPT_RUSTUP_HOME holds $TOOLCHAIN ($VERIFIED_FILES files; rustc $RUSTC_VERSION; cargo $CARGO_VERSION)"
-  else
-    die "refused: $OPT_RUSTUP_HOME does not hold a complete $TOOLCHAIN: $VERIFY_WHY."
-  fi
+  local vrc=0
+  verify_home "$OPT_RUSTUP_HOME" 0 || vrc=$?
+  case "$vrc" in
+    0) echo "verified: $OPT_RUSTUP_HOME holds $TOOLCHAIN ($VERIFIED_FILES files; rustc $RUSTC_VERSION; cargo $CARGO_VERSION)" ;;
+    2) die_unverified "could not verify $OPT_RUSTUP_HOME: $VERIFY_WHY. Whether it holds a complete $TOOLCHAIN is UNKNOWN." ;;
+    *) die "refused: $OPT_RUSTUP_HOME does not hold a complete $TOOLCHAIN: $VERIFY_WHY." ;;
+  esac
 }
 
 cmd_fetch_init() {

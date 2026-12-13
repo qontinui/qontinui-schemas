@@ -63,11 +63,9 @@ readonly START_OFFSET_S=20
 readonly USE_OFFSET_S=15
 readonly COMMAND_TIMEOUT_S=300
 readonly WRITE_TIMEOUT_S=120
-# Three minutes per command of the old recipe: in one rehearsal a leg's
-# `rustup default` had not returned after nine minutes (asleep, with every
-# download finished) while the other leg's three commands failed in seconds.
-# A command stopped at this bound is one of the recipe's outcomes and is
-# reported as one.
+# Three minutes per command of the old recipe. A command of it can hang, so
+# each is bounded. A command stopped at this bound is one of the recipe's
+# outcomes and is reported as one.
 readonly CONTROL_COMMAND_TIMEOUT_S=180
 readonly SEAMS="PROOF_LEG_TEST_ACCOUNT_HOME PROOF_LEG_TEST_OFFSET_S PROOF_LEG_TEST_WAIT_S"
 readonly COMMAND_NAMES="path_build path_test path_fmt path_clippy proxy_build proxy_test proxy_fmt proxy_clippy"
@@ -106,7 +104,10 @@ account() {
   else
     # From the passwd entry, never $HOME: the legs replace $HOME with a
     # job-local directory, and both must agree on one place.
-    ACCOUNT_HOME=$(getent passwd "$(id -u)" | cut -d: -f6)
+    # `|| ACCOUNT_HOME=""`: getent exits non-zero for an account with no
+    # entry, and without it the pipeline would end the script with no message.
+    ACCOUNT_HOME=$(getent passwd "$(id -u)" | cut -d: -f6) || ACCOUNT_HOME=""
+    [ -n "$ACCOUNT_HOME" ] || die "the account (uid $(id -u)) has no passwd entry with a home directory, so the legs have no place to meet. The HOST is at fault, not this change."
   fi
   [[ "$ACCOUNT_HOME" =~ ^/[A-Za-z0-9._/@+-]+$ ]] || die "the account home '$ACCOUNT_HOME' is not an absolute path of [A-Za-z0-9._/@+-] characters."
   case "$ACCOUNT_HOME/" in
@@ -183,8 +184,8 @@ atomic_write() { # file content
 }
 
 # Returns at or after the instant, never before it: `sleep` counts on a
-# different clock from the one `date` reads, and was seen to return 88 ms early
-# over 20 s, so the remainder is slept until none is left.
+# different clock from the one `date` reads and may return slightly early, so
+# the loop reads the clock again and sleeps the remainder until none is left.
 sleep_until() { # epoch-ms
   local left
   while :; do
@@ -229,18 +230,25 @@ meet() { # stage wait-seconds offset-seconds
 # not only the ones the toolchain's manifests list, so any byte that changes
 # anywhere in the entry changes the digest. Access times are not read: using a
 # toolchain moves them.
+#
+# The five listings are chained with `&&`: a brace group returns its LAST
+# command's status, so without the chain a listing that failed part-way would
+# still be hashed and a digest over a partial listing reported as the entry's.
+# Nothing is printed unless every listing succeeded.
 entry_digest() { # dir
-  (
+  local digest
+  digest=$(
     set -o pipefail
-    cd -- "$1"
+    cd -- "$1" || exit 1
     {
-      find . -type d -printf 'd %m %T@ %p\n'
-      find . -type l -printf 'l %m %T@ %p -> %l\n'
-      find . -type f -printf 'f %m %T@ %s %p\n'
-      find . ! -type d ! -type l ! -type f -printf 'other %y %p\n'
-      find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum --
+      find . -type d -printf 'd %m %T@ %p\n' &&
+        find . -type l -printf 'l %m %T@ %p -> %l\n' &&
+        find . -type f -printf 'f %m %T@ %s %p\n' &&
+        find . ! -type d ! -type l ! -type f -printf 'other %y %p\n' &&
+        find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum --
     } | LC_ALL=C sort | sha256sum | cut -d' ' -f1
-  )
+  ) || return 1
+  printf '%s\n' "$digest"
 }
 
 # ── evidence ────────────────────────────────────────────────────────────────
@@ -528,13 +536,21 @@ cmd_control() {
   [ "$rc" -eq 1 ] || log "control: leg $PEER did not finish in time; judging the home while it may still be written"
 
   if [ -e "$home/toolchains/$toolchain/bin/cargo" ]; then cargo_bin=present; else cargo_bin=absent; fi
-  integrity=verified
-  verify_out=$(bash "$HERE/store.sh" verify --rustup-home "$home" --channel "$channel" --components "$components" 2>&1) || integrity=refused
+  # store.sh verify exits 1 for a damaged home and 3 when it could not judge
+  # one (a probe stopped or not started). Only the first is the fault.
+  rc=0
+  verify_out=$(bash "$HERE/store.sh" verify --rustup-home "$home" --channel "$channel" --components "$components" 2>&1) || rc=$?
+  case "$rc" in
+    0) integrity=verified ;;
+    3) integrity=unknown ;;
+    *) integrity=refused ;;
+  esac
   log "control: the store's integrity check says: $verify_out"
   if [ "$errored" = yes ] || [ "$cargo_bin" = absent ] || [ "$integrity" = refused ]; then
     reproduced="yes"
   else
-    # One clean attempt shows nothing about the recipe's safety.
+    # One clean attempt shows nothing about the recipe's safety, and neither
+    # does a home the check could not judge (integrity=unknown).
     reproduced="not reproduced in this attempt"
   fi
   first_error=${first_error:0:300}
@@ -575,7 +591,7 @@ cmd_sweep() {
 
 cmd_digest() {
   [ -d "${1:-}" ] || die "digest needs a directory."
-  entry_digest "$1"
+  entry_digest "$1" || die "the file digest of '$1' could not be computed: a listing of it failed. No digest was printed."
 }
 
 main() {

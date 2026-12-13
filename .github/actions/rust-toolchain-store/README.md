@@ -22,8 +22,9 @@ five ran as one Unix account, and each ran `rustup default` and
 `rustup component add` against that account's one rustup home. Four rolled back
 while the fifth was still installing into the same directory. The home was left
 listing `cargo` as an installed component with `bin/cargo` gone, `rustup`
-answered "up to date" from then on, and every Rust job on those runners failed
-for 3 hours 37 minutes, until someone with a shell on the host repaired it.
+answered "up to date" from then on, and Rust jobs on those runners failed from
+13:35Z until someone with a shell on the host repaired the toolchain by hand
+later that day.
 
 Nothing serialised those writes, nothing checked the toolchain before using it,
 and nothing could repair it without a person. The store removes the shared
@@ -72,8 +73,9 @@ a request that adds a target or a component is a different one.
    On expiry the step fails and prints the last installer recorded in the lock
    file. It then looks again: an entry another job published meanwhile is
    reused.
-4. **A failing entry is renamed aside** to `.broken-…`. It is never edited in
-   place.
+4. **A damaged entry is renamed aside** to `.broken-…`. It is never edited in
+   place. An entry that could not be verified is left where it is and the
+   step fails with exit status 3 (see "Damaged, or not verified").
 5. **Installs privately.** It removes any leftover `.staging-<key>-*`, creates a
    new one, downloads the pinned `rustup-init` into it, checks its sha256
    against a literal in `store.sh` before the file is made executable, and runs
@@ -105,6 +107,34 @@ rustup records `clippy` as `clippy-preview-<triple>`, `rustfmt` as
 `rustfmt-preview-<triple>`, and a component with no target, such as `rust-src`,
 under its bare name. A requested component matches any of those spellings.
 
+### Damaged, or not verified
+
+Verification has three outcomes, and only one of them moves an entry.
+
+| Outcome | What was seen | What the step does |
+|---|---|---|
+| verified | every check above passed | uses the entry |
+| **damaged** | the entry is not a directory; a record, a manifest or a listed file is missing; a manifest holds an unsafe path; `bin/rustc` or `bin/cargo` is not executable; or `rustc -vV` or `cargo -V` **ran** and exited with a failure of its own or reported another version | under the key's exclusive lock, renames the entry aside and installs again |
+| **could not verify** | every record and file is present, and `rustc -vV` or `cargo -V` gave no answer of its own: `timeout` stopped it at its 60-second bound (exit 124), it was killed (137, which is also what an out-of-memory kill gives), or it could not be started (125, 126, 127) | fails **this job** with exit status 3 and the message `could not verify the entry; it was left in place`. The entry is not renamed, not replaced and not edited |
+
+The third row exists because a job does not hold the lock while it builds. Jobs
+that verified the entry earlier are still compiling from that path, and a probe
+that was stopped on a loaded or memory-short machine says nothing about the
+entry. Moving it aside would take the toolchain from those jobs on no evidence.
+Every check of what is on disk runs before the first probe, so a tree that
+reaches a probe has all its files.
+
+The same rule holds at the other two places a tree is verified. A fresh install
+that could not be verified is not published (exit 3), and one that is damaged
+is not published either (exit 1). The entry a job has just published is
+verified once more before use: if that could not be done the job fails with
+exit 3 and the entry stays; if it is damaged the job fails with exit 1 and the
+next job moves it aside.
+
+A job that ends with exit 3 is re-run. If every job on a host ends that way,
+the host is short of memory or processes, or the entry's binaries can no
+longer be started there; see "Repairing by hand".
+
 ### The evidence line
 
 Every call prints exactly one line, and the same line once more as an
@@ -129,12 +159,20 @@ prints early, and a log tail of a long job does not reach it. A second line,
    a staging directory that already passed verification and was already sealed.
    No code path writes under it afterwards.
 3. A job reads a toolchain only from `entries/<key>`, after verifying it.
-4. An entry is removed only under its exclusive lock and only when unused for
-   30 days, which exceeds the longest a job may run (see "Eviction").
+4. An entry leaves `entries/<key>` only under its exclusive lock, and in two
+   cases only. It is **deleted** when unused for 30 days, which exceeds the
+   longest a job may run (see "Eviction"). It is **renamed aside** when a job
+   finds it damaged (see "Damaged, or not verified"), and that can happen while
+   other jobs are still building from it: the lock is held for the install,
+   not for the build. Those jobs lose the path until the replacement is
+   published. That is the cost of repairing without a person, and it is paid
+   only on evidence that the entry is damaged: a probe that was stopped,
+   killed or could not be started never moves an entry.
 
 So two jobs at once either both read an immutable entry, or one installs
 privately while the other waits and then reads, or they hold different keys and
-touch disjoint paths.
+touch disjoint paths. The one exception is the rename aside of a damaged entry
+in point 4.
 
 ## What stays shared, and why it cannot corrupt a toolchain
 
@@ -156,8 +194,8 @@ against the account's home keeps its exposure.
 |---|---|
 | `toolchain-file` | The `rust-toolchain.toml` to read. Default `rust-toolchain.toml` |
 | `channel` | A pinned channel. **When given, the toolchain file is not read at all** |
-| `components` | Comma-separated components |
-| `targets` | Comma-separated targets |
+| `components` | Comma-separated components, on one line |
+| `targets` | Comma-separated targets, on one line |
 | `profile` | `minimal`, `default` or `complete`. Default: the file's, else `minimal` |
 | `store-root` | The store's directory. Default as under "Layout" |
 | `lock-wait` | Seconds to wait for another job's install. Default 900 |
@@ -166,6 +204,11 @@ Without `channel`, the file supplies the request and a non-empty `components`,
 `targets` or `profile` input replaces that one field. With `channel`, the
 request is the inputs alone. That is the form for a gate whose compiler must not
 come from a file a pull request can edit.
+
+A `components` or `targets` value that holds a line break is refused, in the
+input and in `--components` and `--targets` alike. Only its first line would be
+read, which would resolve to a narrower toolchain under a different key. Write
+the list on one line (`components: clippy, rustfmt`), not as a YAML block.
 
 The toolchain file is read by a strict grammar that refuses what it does not
 parse: comments, the `[toolchain]` header, and one `key = value` per line where
@@ -385,7 +428,7 @@ passes:
 | rustc resolved inside the entry | the same |
 | the entry digest is equal across legs | both legs read the same bytes |
 | the entry digest is unchanged by use | before equals after, in each leg |
-| the write attempt failed in both legs | non-zero, and not a timeout |
+| the write attempt failed in both legs | non-zero, and not stopped at its time bound (exit 124 or 137) |
 | every cargo command succeeded in both legs | all eight ran and exited 0 |
 
 Evidence that is missing or of the wrong type fails the row that needs it. A
@@ -418,7 +461,11 @@ gh workflow run "Rust toolchain store proof" --repo qontinui/qontinui-schemas --
 
 `host-label` defaults to `qontinui-host-nilan`. The legs need two idle runners
 that carry `self-hosted`, `Linux`, `X64`, that label and `ram-2g`, and the
-first install needs `static.rust-lang.org`. It has no push trigger and no
+first install needs `static.rust-lang.org`. A `control=true` dispatch needs
+**four** idle matching runners on the host: the two control legs carry the
+same labels and queue at the same moment, so with fewer a control leg can take
+the runner a leg's peer needs, that leg finds no peer in time, and the run is
+refused. It has no push trigger and no
 schedule, and it is not a required check. To repeat a run, re-run **all** jobs:
 a re-run of the failed jobs alone gives one leg a new attempt with no peer.
 
@@ -430,7 +477,8 @@ add` once per component) at one instant against **one** scratch rustup home,
 `<run directory>/control/rustup`, never the account's. Each reports a
 `proof-control` annotation: whether a command errored and its first error line,
 whether `bin/cargo` exists afterwards, and what this action's own integrity
-check says of the home. A command that has not returned after three minutes is
+check says of the home (`verified`, `refused`, or `unknown` when the check
+could not judge it, which is not counted as the fault). A command that has not returned after three minutes is
 stopped and reported as an error. When nothing went wrong the annotation reads
 `fault_reproduced=not reproduced in this attempt`. One clean attempt shows
 nothing about that recipe. The control legs carry `continue-on-error`, and
@@ -455,14 +503,26 @@ must be accepted, and every shape it must refuse, each of which must fail at
 the row that names it. `proof-leg-test.sh` covers the sweep's filter, the
 cleanup's path guard, the digest, the start instant and the no-peer failure,
 then runs two whole legs at once against a stand-in toolchain and hands their
-evidence to the checker. Both are hermetic and run in the required `rust-ci`
+evidence to the checker, and runs the two control legs against a stand-in
+`rustup`: a clean attempt, one that removes `bin/cargo`, and one whose home
+the store's check could not judge. Both are hermetic and run in the required `rust-ci`
 job. `proof-leg.sh` has three test seams (`PROOF_LEG_TEST_ACCOUNT_HOME`,
 `PROOF_LEG_TEST_OFFSET_S`, `PROOF_LEG_TEST_WAIT_S`) and refuses to start when
 one is set while `GITHUB_ACTIONS=true`.
 
 ## Repairing by hand
 
-Nothing needs to be. A damaged entry is detected by the next job, moved aside to
-`entries/.broken-…` and replaced by that job. To force a fresh install, rename
-`entries/<key>` aside while no job holds `locks/<key>.lock`; never edit an entry
+A damaged entry needs no repair by hand: the next job detects it, moves it aside
+to `entries/.broken-…` and replaces it.
+
+An entry that jobs **could not verify** is not replaced by them (see "Damaged,
+or not verified"). When every job on a host ends with exit status 3 and the
+message `could not verify the entry; it was left in place`, first look at the
+host: free memory, the account's process count, and whether
+`entries/<key>/toolchains/<toolchain>/bin/rustc -vV` answers from a shell. If
+the host is sound and the binary still does not start, the entry is the
+problem: rename `entries/<key>` aside while no job is using it, and the next
+job installs a fresh one.
+
+To force a fresh install for any other reason, do the same. Never edit an entry
 in place, and never remove a lock file.
