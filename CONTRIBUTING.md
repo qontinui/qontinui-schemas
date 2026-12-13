@@ -33,19 +33,19 @@ Trivial changes (typo fixes, single-line documentation tweaks) still benefit fro
 
 ## Code style
 
-This repository follows the conventions documented in `CLAUDE.md` (project root). Highlights:
+This repository follows these conventions:
 
 - Edit existing files in preference to creating new ones; keep changes scoped to the task.
 - No comments unless the *why* is non-obvious. Don't narrate what well-named code already says.
 - No backwards-compatibility shims unless explicitly requested.
-- For Python: Black + ruff. For TypeScript/JavaScript: project's Prettier + ESLint config. For Rust: `cargo fmt` + `cargo clippy`.
-- Run the test suite before opening a PR. CI will reject unformatted or lint-failing code.
+- Python (`src/`, `tests/`): format with `ruff format`, lint with `ruff check`, type-check with `mypy src/` (strict mode, configured in `pyproject.toml`), and test with `pytest`. All four are Poetry dev dependencies, so run them through `poetry run`; the README's Development section lists the first three. TypeScript (`ts/`): there is no ESLint or Prettier config; from inside `ts/`, run `npm run typecheck` (`tsc` over the source and over the generated `.d.ts` files) and `npm test` (vitest). Rust (the Cargo workspace): run the four `cargo` commands (fmt, clippy, build, test) listed under [Test locally first](#test-locally-first) below.
+- Every pull request runs `commitlint`, `rust-ci` and `check-drift` (the required merge gates described under [CI & Merge Readiness](#ci--merge-readiness) below), plus `python-tests` (pytest), `ts-typecheck` (`npm run typecheck` and `npm test` in `ts/`), `runner-consumer-check` and `secret-scan`. No workflow runs ruff or mypy, so run those yourself. `pre-commit run --all-files` runs `ruff check --fix` and generic file checks (YAML/JSON/TOML syntax, merge-conflict markers, large files, debug statements), but not `ruff format`, mypy or any tests.
 
 ## Submitting a change
 
 1. Fork the repository and create a feature branch.
 2. Make your change. Add tests where appropriate.
-3. Run the local checks (lint, format, tests) — the per-repo `README` documents the exact commands.
+3. Run the local checks for each language you touched (format, lint, type-check, tests) — the Code style section above names the commands.
 4. Open a pull request against `main`. Describe the *why* in the PR body, not the *what* — the diff already shows the *what*.
 5. Ensure every commit carries a `Signed-off-by` trailer (`git commit -s`).
 6. A maintainer will review. Expect feedback; we keep the bar high because every change becomes part of the shipped product.
