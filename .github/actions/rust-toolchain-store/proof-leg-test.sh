@@ -8,7 +8,8 @@
 # guard, the file digest, the two legs computing one start instant, a leg with
 # no peer failing inside its bound, and one whole run of two legs at once
 # (rendezvous, store.sh ensure, use) whose two evidence documents
-# proof-verdict.py accepts; then the leg's own refusals.
+# proof-verdict.py accepts; then the leg's own refusals, and the two control
+# legs against a stand-in rustup.
 #
 # Nothing outside the temp dir is read or written. This file runs INSIDE a CI
 # job, so every call has GITHUB_ACTIONS, GITHUB_ENV, GITHUB_PATH and
@@ -37,7 +38,7 @@ VERDICT="$sut_dir/proof-verdict.py"
 
 # The number of cases this file defines. A case that silently stops running
 # makes the count differ and the run red.
-EXPECTED_CASES=67
+EXPECTED_CASES=81
 
 if ! command -v flock >/dev/null 2>&1; then
   echo "SKIPPED: flock is not on PATH here ($(uname -s)). proof-leg.sh is Linux-only;"
@@ -155,6 +156,31 @@ check "(digest) a retargeted symlink changes it" '[ "$d4" != "$d3" ]'
 check "(digest) an added empty file changes it" '[ "$d5" != "$d4" ]'
 last_out=$(pl bash "$SUT" digest "$T/digest/absent" 2>&1); rc=$?
 check "(digest) a directory that does not exist is an error, not a digest (rc=$rc)" '[ "$rc" != 0 ] && ! [[ "$last_out" =~ ^[0-9a-f]{64}$ ]]'
+# Must fail on: a digest over a partial listing reported as the tree's. A
+# `find` put first on PATH fails the directory listing after printing it;
+# every other listing is the real find's.
+mkdir -p "$T/badfind"
+cat > "$T/badfind/find" <<'FIND'
+#!/bin/sh
+case "$*" in *"-type d -printf"*) "$REAL_FIND" "$@"; exit 1 ;; esac
+exec "$REAL_FIND" "$@"
+FIND
+chmod +x "$T/badfind/find"
+last_out=$(pl PATH="$T/badfind:$PATH" REAL_FIND="$(command -v find)" bash "$SUT" digest "$D" 2>&1); rc=$?
+check "(digest) a listing that fails part-way is an error (rc=$rc)" '[ "$rc" != 0 ] && printf "%s\n" "$last_out" | grep -Fq "could not be computed: a listing of it failed. No digest was printed."'
+check "(digest) ...and no digest of the partial listing is printed" '! printf "%s\n" "$last_out" | grep -Eq "^[0-9a-f]{64}$"'
+check "(digest) the real find still gives the tree's digest" '[ "$(digest)" = "$d5" ]'
+
+# ── An account with no passwd entry ─────────────────────────────────────────
+# Must fail on: the script ending with no message at the passwd lookup. The
+# account-home seam is NOT set here, so the production lookup runs, against a
+# `getent` put first on PATH that finds no entry. It refuses before any path
+# is built, so nothing of the real account is read or written.
+mkdir -p "$T/nopasswd"
+printf '#!/bin/sh\nexit 2\n' > "$T/nopasswd/getent"; chmod +x "$T/nopasswd/getent"
+last_out=$(env -u GITHUB_ACTIONS -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT -u PROOF_LEG_TEST_ACCOUNT_HOME \
+  PATH="$T/nopasswd:$PATH" PROOF_RUN_ID=77 PROOF_RUN_ATTEMPT=1 bash "$SUT" sweep 2>&1); rc=$?
+check "(passwd) an account with no passwd entry is refused with a message that names the host (rc=$rc)" '[ "$rc" = 1 ] && printf "%s\n" "$last_out" | grep -Fq "has no passwd entry with a home directory, so the legs have no place to meet. The HOST is at fault, not this change."'
 
 # ── Rendezvous ──────────────────────────────────────────────────────────────
 # Must fail on: two legs that compute different instants, a leg that returns
@@ -355,6 +381,62 @@ last_out=$(pl PROOF_RUN_ID=300 PROOF_RUN_ATTEMPT=1 bash "$SUT" cleanup 2>&1); rc
 check "(run) cleanup removes the run directory, sealed entry and all (rc=$rc)" '[ "$rc" = 0 ] && [ ! -e "$BASE/300-1" ]'
 last_out=$(pl bash "$SUT" nonsense 2>&1); rc=$?
 check "(refuse) an unknown subcommand is refused (rc=$rc)" '[ "$rc" != 0 ] && printf "%s\n" "$last_out" | grep -Fq "usage: proof-leg.sh"'
+
+# ── The control legs ────────────────────────────────────────────────────────
+# Must fail on: the old recipe not run as written (rustup default, then one
+# rustup component add per component, against ONE home in the run directory),
+# a fault it left not reported as reproduced, or a clean or unjudged attempt
+# reported as one.
+#
+# The shared home already holds a stand-in rustup, so no installer is fetched,
+# and a complete stand-in toolchain, so what the recipe leaves is what the
+# store's own check judges. FAKE_CONTROL=break makes `component add` fail and
+# remove bin/cargo, which is the state the incident left.
+C="$T/control"; mkdir -p "$C/ws"
+printf '%s\n' '[toolchain]' 'channel = "1.95.0"' 'components = ["clippy", "rustfmt"]' > "$C/ws/rust-toolchain.toml"
+control_run() { # run-id [extra env...]
+  local id="$1" home="$BASE/$1-1/control/rustup" leg
+  shift
+  mkdir -p "$home" "$C/$id/temp.a" "$C/$id/temp.b"
+  "$T/bin/fake-install" "$home" 1.95.0 "$TRIPLE"
+  cat > "$home/cargo/bin/rustup" <<'RUSTUP'
+#!/bin/sh
+echo "$*" >> "$RUSTUP_HOME/calls"
+if [ "${FAKE_CONTROL:-}" = break ] && [ "$1" = component ]; then
+  rm -f "$RUSTUP_HOME"/toolchains/*/bin/cargo
+  echo "info: rolling back changes"
+  echo "error: could not rename the component file"
+  exit 1
+fi
+exit 0
+RUSTUP
+  if [ "${CONTROL_RUSTC_BODY:-}" != "" ]; then printf '#!/bin/sh\n%s\n' "$CONTROL_RUSTC_BODY" > "$home/toolchains/1.95.0-$TRIPLE/bin/rustc"; fi
+  for leg in a b; do
+    (
+      pl PROOF_LEG="$leg" PROOF_RUN_ID="$id" PROOF_RUN_ATTEMPT=1 RUNNER_TEMP="$C/$id/temp.$leg" RUNNER_NAME="fake-runner-$leg" \
+        GITHUB_WORKSPACE="$C/ws" RUST_TOOLCHAIN_STORE_TEST_HOST_TRIPLE="$TRIPLE" PROOF_LEG_TEST_OFFSET_S=2 PROOF_LEG_TEST_WAIT_S=30 "$@" \
+        bash "$SUT" control > "$C/$id/log.$leg" 2>&1
+      echo "$?" > "$C/$id/rc.$leg"
+    ) &
+  done
+  wait
+  last_out=$(cat "$C/$id/log.a" "$C/$id/log.b")
+}
+control_notice() { sed -n 's/^::notice title=proof-control:://p' "$C/$1/log.$2"; }
+control_run 400
+check "(control) both control legs finish green (rc $(cat "$C/400/rc.a"), $(cat "$C/400/rc.b"))" '[ "$(cat "$C/400/rc.a")" = 0 ] && [ "$(cat "$C/400/rc.b")" = 0 ]'
+check "(control) each leg ran the old recipe as written: default, then one component add per component" '[ "$(sort "$BASE/400-1/control/rustup/calls" | uniq -c | sed "s/^ *//")" = "$(printf "2 component add clippy\n2 component add rustfmt\n2 default 1.95.0")" ]'
+check "(control) ...against the one home in the run directory" 'grep -Fq "RUSTUP_HOME=$BASE/400-1/control/rustup CARGO_HOME=$BASE/400-1/control/rustup/cargo" "$C/400/log.a" && grep -Fq "RUSTUP_HOME=$BASE/400-1/control/rustup CARGO_HOME=$BASE/400-1/control/rustup/cargo" "$C/400/log.b"'
+check "(control) ...and fetched no installer, because the home already held rustup" '[ ! -e "$C/400/temp.a/proof-control" ] && [ ! -e "$C/400/temp.b/proof-control" ]'
+check "(control) a clean attempt is reported as not reproduced, never as safe" '[ "$(control_notice 400 a)" = "leg=a runner=fake-runner-a errored=no cargo_bin=present integrity=verified fault_reproduced=not reproduced in this attempt first_error=none" ]'
+check "(control) ...once, by each leg" '[ "$(control_notice 400 b)" = "leg=b runner=fake-runner-b errored=no cargo_bin=present integrity=verified fault_reproduced=not reproduced in this attempt first_error=none" ] && [ "$(grep -c "^::notice " "$C/400/log.a")" = 1 ]'
+control_run 401 FAKE_CONTROL=break
+check "(control) a recipe that errors and removes bin/cargo is reported as the fault reproduced (rc $(cat "$C/401/rc.a"))" '[ "$(cat "$C/401/rc.a")" = 0 ] && [ "$(control_notice 401 a)" = "leg=a runner=fake-runner-a errored=yes cargo_bin=absent integrity=refused fault_reproduced=yes first_error=rustup component add clippy exited 1: error: could not rename the component file" ]'
+check "(control) ...and the store's own check names the missing file" 'grep -Fq "file:bin/cargo is listed in its manifest and absent from the toolchain" "$C/401/log.a"'
+CONTROL_RUSTC_BODY='exit 124' control_run 402
+check "(control) a home the store's check could not judge is integrity=unknown and not a reproduced fault" '[ "$(control_notice 402 a)" = "leg=a runner=fake-runner-a errored=no cargo_bin=present integrity=unknown fault_reproduced=not reproduced in this attempt first_error=none" ]'
+for id in 400 401 402; do pl PROOF_RUN_ID="$id" PROOF_RUN_ATTEMPT=1 bash "$SUT" cleanup > /dev/null 2>&1; done
+check "(control) cleanup removes each control run's directory" '[ ! -e "$BASE/400-1" ] && [ ! -e "$BASE/401-1" ] && [ ! -e "$BASE/402-1" ]'
 last_out=""
 
 echo

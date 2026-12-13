@@ -294,12 +294,21 @@ jobs:
       # The toolchain store the "Rust toolchain" step below draws from: the
       # incident's own state (cargo listed, bin/cargo gone) is refused, eight
       # calls at once install once, a killed install publishes nothing, a
-      # damaged entry is replaced, a published entry refuses writes, and
-      # eviction, the toolchain-file grammar, the installer's digest and the
-      # evidence line hold. Hermetic: a stand-in installer, no network, no
-      # rustup, no cargo. Seconds, Linux only (flock).
+      # damaged entry is replaced and one that could not be verified is left
+      # in place, a published entry refuses writes, and eviction, the
+      # toolchain-file grammar, the installer's digest and the evidence line
+      # hold. Hermetic: a stand-in installer, no network, no rustup, no cargo.
+      # Linux only (flock).
+      #
+      # TMPDIR on this step and the two below: they run BEFORE the step that
+      # moves HOME and TMPDIR, so without it their `mktemp -d` trees would be
+      # made in the host's /tmp, which outlives the job, and a run killed
+      # before its EXIT trap would leave read-only trees there. The runner
+      # empties its own temp directory per job.
       - name: Rust toolchain store tests
         shell: bash
+        env:
+          TMPDIR: ${{ runner.temp }}
         run: bash .github/actions/rust-toolchain-store/store-test.sh
 
       # The checker that judges the store's two-runner proof
@@ -309,19 +318,24 @@ jobs:
       # windows that do not overlap, two installers or none, a changed digest,
       # cargo outside the entry, a write that succeeded, a missing leg, and the
       # rest) is refused at the row that names it. Literal evidence, standard
-      # library only, under a second.
+      # library only.
       - name: Toolchain store proof verdict tests
         shell: bash
+        env:
+          TMPDIR: ${{ runner.temp }}
         run: python3 -I -B .github/actions/rust-toolchain-store/proof-verdict-test.py
 
       # The proof's leg script: its stale sweep removes only old run
       # directories, its cleanup removes exactly one, its file digest moves
       # with any byte, mode, time or link, two legs compute one start instant
       # and a leg with no peer fails; then one whole run of two legs at once
-      # against a stand-in toolchain, whose evidence the verdict accepts.
-      # Hermetic: no network, no rustup, no cargo. Seconds, Linux only (flock).
+      # against a stand-in toolchain, whose evidence the verdict accepts, and
+      # the control legs' old recipe against a stand-in rustup.
+      # Hermetic: no network, no rustup, no cargo. Linux only (flock).
       - name: Toolchain store proof leg tests
         shell: bash
+        env:
+          TMPDIR: ${{ runner.temp }}
         run: bash .github/actions/rust-toolchain-store/proof-leg-test.sh
 
       # SELF-HOSTED ONLY (`route` put this job on the pool). What a hosted VM

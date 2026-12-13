@@ -49,7 +49,8 @@ on:
         description: >-
           Also run two control legs: the old recipe (rustup default, rustup
           component add) at one instant against one scratch rustup home. They
-          never change this run's conclusion.
+          never change this run's conclusion. Needs four idle matching runners
+          on the host instead of two.
         type: boolean
         required: false
         default: false
@@ -76,8 +77,8 @@ jobs:
   # The legs are the same job twice. They are spelled out, not a matrix, so
   # each has a job output of its own for `verdict` to read.
   #
-  # `ram-2g` is the smallest memory class the host's runners carry: the fixture
-  # crate has no dependency and the leg caps cargo at two jobs.
+  # `ram-2g` is the memory class this job asks for: the fixture crate has no
+  # dependency and the leg caps cargo at two jobs.
   leg-a:
     name: leg-a
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
@@ -225,6 +226,12 @@ jobs:
   #
   # They never change this run's conclusion: job-level `continue-on-error`,
   # and `verdict` does not need them.
+  #
+  # They do compete for runners. The control legs carry the same labels as
+  # leg-a and leg-b and queue at the same moment, so a `control=true` dispatch
+  # needs FOUR idle matching runners on the host (two otherwise). With fewer, a
+  # control leg can take the runner a leg's peer needs, that leg finds no peer
+  # inside its bound, and `verdict` refuses the run.
   control-a:
     name: control-a
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.control }}

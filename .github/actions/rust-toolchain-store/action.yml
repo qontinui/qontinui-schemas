@@ -25,14 +25,16 @@ inputs:
     default: ""
   components:
     description: >-
-      Components beyond the profile's, comma separated (clippy, rustfmt). When
-      `channel` is not given, a non-empty value replaces the file's list.
+      Components beyond the profile's, comma separated on one line (clippy,
+      rustfmt); a value holding a line break is refused. When `channel` is not
+      given, a non-empty value replaces the file's list.
     required: false
     default: ""
   targets:
     description: >-
-      Targets beyond the host's, comma separated. When `channel` is not given,
-      a non-empty value replaces the file's list.
+      Targets beyond the host's, comma separated on one line; a value holding a
+      line break is refused. When `channel` is not given, a non-empty value
+      replaces the file's list.
     required: false
     default: ""
   profile:

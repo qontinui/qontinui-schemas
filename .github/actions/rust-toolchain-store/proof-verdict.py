@@ -48,9 +48,9 @@ COMMANDS = (
 )
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 RUN_RE = re.compile(r"^[0-9]+-[0-9]+$")
-# `timeout` exits 124 when it had to end the command: the write did not
-# succeed, but nothing was shown to REFUSE it either.
-TIMED_OUT = 124
+# `timeout -k` exits 124 when it had to end the command and 137 when it had to
+# kill it: the write did not succeed, but nothing was shown to REFUSE it either.
+STOPPED = (124, 137)
 
 
 class Missing(Exception):
@@ -267,7 +267,7 @@ class Verdict:
 
     def write_failed(self):
         rc_a, rc_b = self.both(number, "write_rc")
-        ok = all(rc != 0 and rc != TIMED_OUT for rc in (rc_a, rc_b))
+        ok = all(rc != 0 and rc not in STOPPED for rc in (rc_a, rc_b))
         return ok, self.write_cell(self.a, rc_a), self.write_cell(self.b, rc_b)
 
     @staticmethod
@@ -276,8 +276,8 @@ class Verdict:
         tail = f": {why}" if isinstance(why, str) and why else ""
         if rc == 0:
             return "exit 0: the write SUCCEEDED"
-        if rc == TIMED_OUT:
-            return "exit 124: timed out, so whether the entry refuses a write is UNKNOWN"
+        if rc in STOPPED:
+            return f"exit {rc}: stopped at its time bound, so whether the entry refuses a write is UNKNOWN"
         return f"exit {rc}{tail}"
 
     def commands_succeeded(self):
