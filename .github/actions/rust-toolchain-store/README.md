@@ -114,15 +114,23 @@ Verification has three outcomes, and only one of them moves an entry.
 | Outcome | What was seen | What the step does |
 |---|---|---|
 | verified | every check above passed | uses the entry |
-| **damaged** | the entry is not a directory; a record, a manifest or a listed file is missing; a manifest holds an unsafe path; `bin/rustc` or `bin/cargo` is not executable; or `rustc -vV` or `cargo -V` **ran** and exited with a failure of its own or reported another version | under the key's exclusive lock, renames the entry aside and installs again |
-| **could not verify** | every record and file is present, and `rustc -vV` or `cargo -V` gave no answer of its own: `timeout` stopped it at its 60-second bound (exit 124), it was killed (137, which is also what an out-of-memory kill gives), or it could not be started (125, 126, 127) | fails **this job** with exit status 3 and the message `could not verify the entry; it was left in place`. The entry is not renamed, not replaced and not edited |
+| **damaged** | the entry is not a directory; a record, a manifest or a listed file is missing; a manifest holds an unsafe path; `bin/rustc` or `bin/cargo` is not executable; or `rustc -vV` or `cargo -V` **was started** and exited with a status of its own (1 to 123, or 127 without `timeout`'s `failed to run command` message, which is what the dynamic loader gives for a binary it cannot load) or reported another version | under the key's exclusive lock, renames the entry aside and installs again |
+| **could not verify** | every record and file is present, and `rustc -vV` or `cargo -V` gave no answer of its own: `timeout` stopped it at its 60-second bound (exit 124); `timeout` itself failed (125); the binary could not be invoked (126); `timeout` reported `failed to run command` (127 with that message); it died of a signal (any status above 128: 137 is a kill, which is also what an out-of-memory kill gives, and an abort, 134, or a segmentation fault, 139, is counted here too); or the machine has no `timeout` to run it under | fails **this job** with exit status 3 and the message `could not verify the entry; it was left in place`. The entry is not renamed, not replaced and not edited |
 
 The third row exists because a job does not hold the lock while it builds. Jobs
 that verified the entry earlier are still compiling from that path, and a probe
 that was stopped on a loaded or memory-short machine says nothing about the
 entry. Moving it aside would take the toolchain from those jobs on no evidence.
 Every check of what is on disk runs before the first probe, so a tree that
-reaches a probe has all its files.
+reaches a probe has all its listed files.
+
+The probe runs under `LC_ALL=C`, so `timeout`'s message is the same text in
+every locale. A signal is always read as "could not verify", whatever sent it.
+That includes a binary whose own bytes make it crash every time: no job moves
+such an entry, every job on the key fails with exit 3, and a person has to act
+(see "Repairing by hand"). The other choice, moving an entry aside because a
+probe was killed, would take a sound toolchain from running jobs each time a
+host ran short of memory.
 
 The same rule holds at the other two places a tree is verified. A fresh install
 that could not be verified is not published (exit 3), and one that is damaged
@@ -132,8 +140,8 @@ exit 3 and the entry stays; if it is damaged the job fails with exit 1 and the
 next job moves it aside.
 
 A job that ends with exit 3 is re-run. If every job on a host ends that way,
-the host is short of memory or processes, or the entry's binaries can no
-longer be started there; see "Repairing by hand".
+the host is short of memory or processes, or the entry's binaries crash or
+cannot be invoked there; see "Repairing by hand".
 
 ### The evidence line
 
@@ -166,8 +174,9 @@ prints early, and a log tail of a long job does not reach it. A second line,
    other jobs are still building from it: the lock is held for the install,
    not for the build. Those jobs lose the path until the replacement is
    published. That is the cost of repairing without a person, and it is paid
-   only on evidence that the entry is damaged: a probe that was stopped,
-   killed or could not be started never moves an entry.
+   only on evidence that the entry is damaged: a probe that was stopped at
+   its bound, died of a signal, could not be invoked, or that `timeout` said
+   it failed to run, never moves an entry.
 
 So two jobs at once either both read an immutable entry, or one installs
 privately while the other waits and then reads, or they hold different keys and
@@ -428,8 +437,8 @@ passes:
 | rustc resolved inside the entry | the same |
 | the entry digest is equal across legs | both legs read the same bytes |
 | the entry digest is unchanged by use | before equals after, in each leg |
-| the write attempt failed in both legs | non-zero, and not stopped at its time bound (exit 124 or 137) |
-| every cargo command succeeded in both legs | all eight ran and exited 0 |
+| the write attempt failed in both legs | non-zero, and not stopped or not started (exit 124, 125, 126, 127 or 137) |
+| every cargo command succeeded in both legs | all eight ran and exited the integer 0 |
 
 Evidence that is missing or of the wrong type fails the row that needs it. A
 leg that failed, was skipped or was cancelled leaves no evidence, so the run is
@@ -479,7 +488,11 @@ add` once per component) at one instant against **one** scratch rustup home,
 whether `bin/cargo` exists afterwards, and what this action's own integrity
 check says of the home (`verified`, `refused`, or `unknown` when the check
 could not judge it, which is not counted as the fault). A command that has not returned after three minutes is
-stopped and reported as an error. When nothing went wrong the annotation reads
+stopped and reported as an error. `fault_reproduced=yes` is written only for
+the incident's own signature: `bin/cargo` is gone, or the integrity check
+refuses the home, or rustup printed its `could not rename` error. A command
+that errored with none of those (no network, stopped at its bound) reads
+`errored=yes fault_reproduced=no`. When nothing went wrong the annotation reads
 `fault_reproduced=not reproduced in this attempt`. One clean attempt shows
 nothing about that recipe. The control legs carry `continue-on-error`, and
 `verdict` does not read them, so they never change the run's conclusion.
@@ -504,25 +517,37 @@ the row that names it. `proof-leg-test.sh` covers the sweep's filter, the
 cleanup's path guard, the digest, the start instant and the no-peer failure,
 then runs two whole legs at once against a stand-in toolchain and hands their
 evidence to the checker, and runs the two control legs against a stand-in
-`rustup`: a clean attempt, one that removes `bin/cargo`, and one whose home
-the store's check could not judge. Both are hermetic and run in the required `rust-ci`
+`rustup`: a clean attempt, one that removes `bin/cargo`, one whose home the
+store's check could not judge, one rustup error with none of the incident's
+signature, and a rustup installer that fails. Both are hermetic and run in the required `rust-ci`
 job. `proof-leg.sh` has three test seams (`PROOF_LEG_TEST_ACCOUNT_HOME`,
 `PROOF_LEG_TEST_OFFSET_S`, `PROOF_LEG_TEST_WAIT_S`) and refuses to start when
 one is set while `GITHUB_ACTIONS=true`.
 
 ## Repairing by hand
 
-A damaged entry needs no repair by hand: the next job detects it, moves it aside
-to `entries/.broken-…` and replaces it.
+An entry the checks find **damaged** needs no repair by hand: the next job
+detects it, moves it aside to `entries/.broken-…` and replaces it. That covers
+a name that is not a directory, a missing record or listed file, a `rustc` or
+`cargo` with no execute bit, one that exits with a status of its own (a missing
+shared library is in this group: the loader exits 127), and one that reports
+another version.
 
 An entry that jobs **could not verify** is not replaced by them (see "Damaged,
-or not verified"). When every job on a host ends with exit status 3 and the
-message `could not verify the entry; it was left in place`, first look at the
-host: free memory, the account's process count, and whether
-`entries/<key>/toolchains/<toolchain>/bin/rustc -vV` answers from a shell. If
-the host is sound and the binary still does not start, the entry is the
-problem: rename `entries/<key>` aside while no job is using it, and the next
-job installs a fresh one.
+or not verified"), and two cases of it do not heal without a person:
+
+- a `rustc` or `cargo` that dies of a signal on every run (exit status above
+  128, for example 139 for a segmentation fault from a corrupted binary);
+- one that cannot be invoked (exit 126), or that `timeout` reports it failed
+  to run (exit 127 with `timeout: failed to run command`), on every run.
+
+Both look the same from a job: every job on the key ends with exit status 3 and
+the message `could not verify the entry; it was left in place`, followed by
+the reason. First look at the host: free memory, the account's process count,
+and whether `entries/<key>/toolchains/<toolchain>/bin/rustc -vV` answers from
+a shell. If the host is sound and the binary still does not answer, the entry
+is the problem: rename `entries/<key>` aside while no job is using it, and the
+next job installs a fresh one.
 
 To force a fresh install for any other reason, do the same. Never edit an entry
 in place, and never remove a lock file.

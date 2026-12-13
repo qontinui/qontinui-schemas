@@ -30,7 +30,7 @@ SUT = os.environ.get("PROOF_VERDICT_SUT") or os.path.join(HERE, "proof-verdict.p
 
 # The number of cases this file defines. A case that silently stops running
 # makes the count differ and the run red.
-EXPECTED_CASES = 41
+EXPECTED_CASES = 48
 
 RUN = "9000000001-1"
 HOME = "/home/runner"
@@ -165,6 +165,7 @@ def with_(base: dict, **changes) -> dict:
 
 
 DROP = object()
+NEWLINE = chr(10)
 
 
 def moved(base: dict, old: str, new: str) -> dict:
@@ -351,6 +352,13 @@ CASES = [
     Case("a write attempt that timed out", with_(GOOD_A, write_rc=124), GOOD_B, {"the write attempt failed in both legs"}),
     # `timeout -k` kills a command that ignores its first signal and exits 137.
     Case("a write attempt that was killed at its bound", GOOD_A, with_(GOOD_B, write_rc=137), {"the write attempt failed in both legs"}),
+    # 125: `timeout` itself failed. 126, 127: the command was not invoked or not
+    # found. The sealed tree refused nothing in any of them.
+    *[
+        Case(f"a write attempt that could not be started (exit {rc})", GOOD_A, with_(GOOD_B, write_rc=rc), {"the write attempt failed in both legs"})
+        for rc in (125, 126, 127)
+    ],
+    Case("a write attempt refused with an ordinary status just below those is accepted", GOOD_A, with_(GOOD_B, write_rc=123)),
     Case(
         "a cargo command that failed",
         GOOD_A,
@@ -362,6 +370,25 @@ CASES = [
         with_(GOOD_A, commands={k: v for k, v in ALL_OK.items() if k != "path_test"}),
         GOOD_B,
         {"every cargo command succeeded in both legs"},
+    ),
+    Case(
+        "a cargo command whose exit status is the float 0.0, not an integer",
+        GOOD_A,
+        with_(GOOD_B, commands=dict(ALL_OK, path_build=0.0)),
+        {"every cargo command succeeded in both legs"},
+    ),
+    Case(
+        "digests that end in a newline are not sha256, though equal",
+        with_(GOOD_A, digest_before=DIGEST + NEWLINE, digest_after=DIGEST + NEWLINE),
+        with_(GOOD_B, digest_before=DIGEST + NEWLINE, digest_after=DIGEST + NEWLINE),
+        {"the entry digest is equal across legs", "the entry digest is unchanged by use"},
+    ),
+    Case(
+        "a run named with a trailing newline is not a run, though the evidence and its paths say the same",
+        moved(with_(GOOD_A, run=RUN + NEWLINE), RUN_DIR, RUN_DIR + NEWLINE),
+        moved(with_(GOOD_B, run=RUN + NEWLINE), RUN_DIR, RUN_DIR + NEWLINE),
+        {"the evidence is from this run", "the entry is inside the scratch store"},
+        run=RUN + NEWLINE,
     ),
     Case("a leg job that failed after it reported", GOOD_A, GOOD_B, {"both leg jobs succeeded"}, results=("success", "failure")),
     Case("a leg job whose result was not given", GOOD_A, GOOD_B, {"both leg jobs succeeded"}, results=(None, "success")),

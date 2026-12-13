@@ -28,7 +28,7 @@ SUT="${RUST_TOOLCHAIN_STORE_SUT:-$here/store.sh}"
 
 # The number of cases this file defines. A case that silently stops running
 # (an early `continue`, a deleted block) makes the count differ and the run red.
-EXPECTED_CASES=153
+EXPECTED_CASES=170
 
 if ! command -v flock >/dev/null 2>&1; then
   echo "SKIPPED: flock is not on PATH here ($(uname -s)). store.sh is Linux-only;"
@@ -463,8 +463,10 @@ kill "${holders[-1]}" 2>/dev/null; wait "${holders[-1]}" 2>/dev/null
 # it), or an entry whose rustc RAN and answered wrongly being kept.
 #
 # The stand-in rustc exits with the status `timeout` reports for each of those
-# outcomes. One case below is killed by a real signal. A real wait at the
-# 60-second bound is not run here.
+# outcomes, and four cases die of a real signal. A real wait at the 60-second
+# bound is not run here. Exit 126 is reached by its status only: `timeout`
+# gives it for a file it may not execute, and the helper's execute-bit check
+# turns that file away before any probe.
 R="$T/probe/store"; mkdir -p "$T/probe"
 E=(FAKE_COUNT_FILE="$T/probe/count")
 last_out=$(ensure "$R" --channel 1.95.0); rc=$?
@@ -477,8 +479,9 @@ set_tool() { # name body: replace one of the published entry's binaries, keeping
   chmod 555 "$bin/$1"; chmod a-w "$bin"
 }
 left_in_place() { [ "$(stat -c %i "$ent")" = "$inode" ] && [ -z "$(find "$R/entries" -maxdepth 1 -name '.broken-*')" ] && [ "$(wc -l < "$T/probe/count")" = 1 ]; }
-for spec in "124:rustc -vV was stopped at its 60s bound (exit 124)" "137:rustc -vV was killed (exit 137)" \
-  "126:rustc -vV could not be started (exit 126)" "127:rustc -vV could not be started (exit 127)"; do
+for spec in "124:rustc -vV was stopped at its 60s bound (exit 124)" "125:rustc -vV could not be started (exit 125)" \
+  "126:rustc -vV could not be started (exit 126)" "137:rustc -vV died of a signal (exit 137)" \
+  "129:rustc -vV died of a signal (exit 129)"; do
   code=${spec%%:*}; why=${spec#*:}
   set_tool rustc "exit $code"
   last_out=$(ensure "$R" --channel 1.95.0); rc=$?
@@ -486,9 +489,40 @@ for spec in "124:rustc -vV was stopped at its 60s bound (exit 124)" "137:rustc -
   check "(probe) ...saying it could not verify, and why" 'printf "%s\n" "$last_out" | grep -Fq "could not verify the entry; it was left in place. Key $K95: $why"'
   check "(probe) ...and the entry is left in place: same directory, nothing moved aside, no second install" 'left_in_place'
 done
-set_tool rustc 'kill -KILL $$'
+# Real signals, not their statuses: the stand-in signals itself, `timeout`
+# passes the death on, and the helper sees 128 plus the signal's number.
+for spec in KILL:137 ABRT:134 SEGV:139 TERM:143; do
+  sig=${spec%%:*}; code=${spec#*:}
+  set_tool rustc "ulimit -c 0; kill -$sig \$\$"
+  last_out=$(ensure "$R" --channel 1.95.0); rc=$?
+  check "(probe) a rustc probe that dies of SIG$sig leaves the entry in place, exit 3 (rc=$rc)" '[ "$rc" = 3 ] && printf "%s\n" "$last_out" | grep -Fq "it was left in place. Key $K95: rustc -vV died of a signal (exit $code)." && left_in_place'
+done
+# Exit 127 has two meanings, told apart by `timeout`'s own message. Here the
+# binary is there and executable and what it needs to start is not (its
+# interpreter; for a real rustc, its loader): `timeout` could not run it.
+chmod u+w "$bin"; rm -f "$bin/rustc"
+printf '#!%s\n' "$T/probe/no-such-interpreter" > "$bin/rustc"
+chmod 555 "$bin/rustc"; chmod a-w "$bin"
 last_out=$(ensure "$R" --channel 1.95.0); rc=$?
-check "(probe) a rustc probe killed by a signal leaves the entry in place too (rc=$rc)" '[ "$rc" = 3 ] && printf "%s\n" "$last_out" | grep -Fq "rustc -vV was killed (exit 137)" && left_in_place'
+check "(probe) exit 127 with timeout's own 'failed to run command' is not verified: exit 3 (rc=$rc)" '[ "$rc" = 3 ] && printf "%s\n" "$last_out" | grep -Fq "it was left in place. Key $K95: rustc -vV could not be started (exit 127): timeout: failed to run command"'
+check "(probe) ...and the entry is left in place" 'left_in_place'
+# The probe runs under LC_ALL=C whatever the job's locale, so that message is
+# the one matched. This rustc answers only when it sees LC_ALL=C.
+set_tool rustc '[ "${LC_ALL:-}" = C ] || { echo "error: the probe did not run under LC_ALL=C"; exit 1; }; echo "release: 1.95.0"'
+E+=(LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8)
+last_out=$(ensure "$R" --channel 1.95.0); rc=$?
+E=(FAKE_COUNT_FILE="$T/probe/count")
+check "(probe) the probe runs under LC_ALL=C whatever the caller's locale (rc=$rc)" '[ "$rc" = 0 ] && [ "$(field "$last_out" role)" = reused ] && left_in_place'
+# A machine with no `timeout` at all. Without the helper's own check the shell
+# would report "command not found" with exit 127, which reads as damage.
+mkdir -p "$T/probe/notimeout"
+ln -s /usr/bin/* "$T/probe/notimeout/" 2>/dev/null
+ln -s /bin/* "$T/probe/notimeout/" 2>/dev/null
+rm -f "$T/probe/notimeout/timeout"
+E+=(PATH="$T/probe/notimeout")
+last_out=$(ensure "$R" --channel 1.95.0); rc=$?
+E=(FAKE_COUNT_FILE="$T/probe/count")
+check "(probe) with no timeout on PATH the probe is not run and the entry is left in place (rc=$rc)" '[ "$rc" = 3 ] && printf "%s\n" "$last_out" | grep -Fq "it was left in place. Key $K95: rustc -vV was not run: this machine has no '"'"'timeout'"'"'." && left_in_place'
 set_tool rustc 'echo "release: 1.95.0"'
 set_tool cargo 'exit 124'
 last_out=$(ensure "$R" --channel 1.95.0); rc=$?
@@ -506,6 +540,18 @@ check "(probe) ...and the entry was moved aside, with the reason logged" '[ "$(f
 set_tool rustc 'echo "error: this compiler is broken"; exit 1'
 last_out=$(ensure "$R" --channel 1.95.0); rc=$?
 check "(probe) a rustc that RAN and failed in the ordinary way is damage too (rc=$rc)" '[ "$rc" = 0 ] && [ "$(field "$last_out" role)" = installed ] && [ "$(find "$R/entries" -maxdepth 1 -name ".broken-$K95-*" | wc -l)" = 2 ] && printf "%s\n" "$last_out" | grep -Fq "entry failed verification (rustc -vV ran and failed (exit 1): error: this compiler is broken): moved aside to"'
+# Exit 127 WITHOUT timeout's message: the binary was started and could not load
+# or run, which is what the dynamic loader exits with for a missing shared
+# object. That is damage on disk no manifest check can see, and it heals.
+set_tool rustc 'echo "rustc: error while loading shared libraries: librustc_driver.so: cannot open shared object file" >&2; exit 127'
+last_out=$(ensure "$R" --channel 1.95.0); rc=$?
+check "(probe) exit 127 from a rustc that was started is damage: the job installs again (rc=$rc)" '[ "$rc" = 0 ] && [ "$(field "$last_out" role)" = installed ] && [ "$(find "$R/entries" -maxdepth 1 -name ".broken-$K95-*" | wc -l)" = 3 ]'
+check "(probe) ...and the log says it was started and could not load" 'printf "%s\n" "$last_out" | grep -Fq "entry failed verification (rustc -vV was started and could not load or run (exit 127): rustc: error while loading shared libraries"'
+# A rustc that only PRINTS timeout's words, mid-line, and exits 127 is still a
+# rustc that was started.
+set_tool rustc 'echo "note: timeout: failed to run command is what a wrapper said"; exit 127'
+last_out=$(ensure "$R" --channel 1.95.0); rc=$?
+check "(probe) ...and timeout's words in the middle of a line do not make it 'not started' (rc=$rc)" '[ "$rc" = 0 ] && [ "$(field "$last_out" role)" = installed ] && [ "$(find "$R/entries" -maxdepth 1 -name ".broken-$K95-*" | wc -l)" = 4 ]'
 chmod u+w "$bin"; chmod a-x "$bin/rustc"; chmod a-w "$bin"
 last_out=$(ensure "$R" --channel 1.95.0); rc=$?
 check "(probe) a rustc with no execute bit is damage, read from the file and not from a probe (rc=$rc)" '[ "$rc" = 0 ] && [ "$(field "$last_out" role)" = installed ] && printf "%s\n" "$last_out" | grep -Fq "entry failed verification (bin/rustc is not an executable file): moved aside to"'
@@ -518,6 +564,17 @@ last_out=$(ensure "$R" --channel 1.95.0); rc=$?
 E=()
 check "(probe) a fresh install whose probe is stopped fails with exit 3 (rc=$rc)" '[ "$rc" = 3 ] && printf "%s\n" "$last_out" | grep -Fq "could not verify the fresh install of $K95: rustc -vV was stopped at its 60s bound (exit 124). Nothing was published"'
 check "(probe) ...and nothing is published or left behind" '[ -z "$(ls -A "$R/entries")" ]'
+
+# ── A name in the entry's place that is not a directory ─────────────────────
+# Must fail on: the log giving an empty or a stale reason for moving it aside.
+# Nothing verified it, so the reason is what was seen: it is not a directory.
+for kind in file dangling-link; do
+  R="$T/notdir-$kind/store"; mkdir -p "$R/entries"
+  if [ "$kind" = file ]; then echo stray > "$R/entries/$K95"; else ln -s "$T/notdir-$kind/nowhere" "$R/entries/$K95"; fi
+  last_out=$(ensure "$R" --channel 1.95.0); rc=$?
+  check "(notdir) a $kind in the entry's place is moved aside and the job installs (rc=$rc)" '[ "$rc" = 0 ] && [ "$(field "$last_out" role)" = installed ] && [ -d "$R/entries/$K95" ] && [ ! -L "$R/entries/$K95" ]'
+  check "(notdir) ...and the log gives the reason that was seen" 'printf "%s\n" "$last_out" | grep -Fq "entry failed verification (entries/$K95 is not a directory): moved aside to .broken-$K95-"'
+done
 
 # ── The post-publish verify ─────────────────────────────────────────────────
 # Must fail on: a job handed an entry that verified as a staging directory and
