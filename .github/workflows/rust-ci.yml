@@ -62,6 +62,9 @@ on:
       - ".github/scripts/fleet-nouns-portability.*"
       - ".github/scripts/ci-cache-slot.sh"
       - ".github/scripts/ci-cache-slot-test.sh"
+      # The toolchain store the rust-ci job takes its compiler from, and its
+      # tests (a step of that job).
+      - ".github/actions/rust-toolchain-store/**"
       # The ledger envelope's cross-engine checker and its pinned dependencies
       # (the ledger-envelope-engines job). `*` does not cross `/`, so the
       # lockfile directory needs its own entry.
@@ -264,6 +267,14 @@ jobs:
     concurrency:
       group: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 && format('rust-ci-pr-{0}', github.event.pull_request.number) || format('rust-ci-run-{0}-{1}', github.run_id, github.run_attempt) }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
+    # dtolnay/rust-toolchain exported both of these for every later step. The
+    # toolchain store exports RUSTUP_HOME and RUSTUP_TOOLCHAIN only, so the job
+    # states them itself: without the first, cargo's dev profile would start
+    # compiling incrementally into the persistent target, and the second keeps
+    # the logs as they were.
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: always
     steps:
       # persist-credentials: false because no later step needs git auth, and
       # on the pool .git/config outlives the job in a home every registration
@@ -280,6 +291,17 @@ jobs:
         shell: bash
         run: bash .github/scripts/ci-cache-slot-test.sh
 
+      # The toolchain store the "Rust toolchain" step below draws from: the
+      # incident's own state (cargo listed, bin/cargo gone) is refused, eight
+      # calls at once install once, a killed install publishes nothing, a
+      # damaged entry is replaced, a published entry refuses writes, and
+      # eviction, the toolchain-file grammar, the installer's digest and the
+      # evidence line hold. Hermetic: a stand-in installer, no network, no
+      # rustup, no cargo. Seconds, Linux only (flock).
+      - name: Rust toolchain store tests
+        shell: bash
+        run: bash .github/actions/rust-toolchain-store/store-test.sh
+
       # SELF-HOSTED ONLY (`route` put this job on the pool). What a hosted VM
       # hands every job and a persistent, shared host has to be told:
       #
@@ -287,14 +309,14 @@ jobs:
       #      runs as ONE account with ONE home, so both move under $RUNNER_TEMP,
       #      which the runner empties per job. CARGO_HOME stays on the
       #      account's persistent registry cache, which cargo locks itself.
-      #   2. A rustup of the slot's own. dtolnay/rust-toolchain below
-      #      runs `rustup default <toolchain>`: on the account's shared
-      #      RUSTUP_HOME that rewrites the default every other job on the host
-      #      falls back to (it reads 1.95.0 on nawa), and an in-place `stable`
-      #      update could swap the compiler under a concurrent job. A slot
-      #      (item 4) is flock-held by one job at a time, so a RUSTUP_HOME per
-      #      slot has neither problem. It downloads the pinned toolchain
-      #      (rust-toolchain.toml) once per slot and per pin bump.
+      #   2. No rustup home of its own, and none of the account's. The
+      #      toolchain comes from the keyed, immutable store (the "Rust
+      #      toolchain" step below), which installs each pinned toolchain once
+      #      under a lock, publishes it read-only, and exports RUSTUP_HOME
+      #      itself. This step used to export a RUSTUP_HOME per slot (item 4)
+      #      for dtolnay/rust-toolchain to run `rustup default` in; the
+      #      directory that left in each slot is removed here, by the job that
+      #      holds the slot's lock.
       #   3. A memory-derived compile cap. cargo's default parallelism is nproc
       #      (128 on nawa), a memory spike no unit cap survives.
       #      CARGO_BUILD_JOBS is the smallest of MemTotal and every cgroup
@@ -320,7 +342,7 @@ jobs:
       #      reading unavailable, it starts cold; over B in total, or under
       #      60 GiB free on its filesystem, other unlocked slots are evicted
       #      first, then this job's target.
-      - name: "Self-hosted: job-local HOME, rustup, compile caps and the persistent target"
+      - name: "Self-hosted: job-local HOME, compile caps and the persistent target"
         if: runner.environment == 'self-hosted'
         shell: bash
         env:
@@ -336,10 +358,16 @@ jobs:
             --budget-gib 24 --entry-bound-gib 40 --floor-gib 60 --entry target
           state="$CI_CACHE_STATE_DIR"
           job_home="$RUNNER_TEMP/home"
-          mkdir -p "$state/rustup" "$job_home" "$RUNNER_TEMP/tmp"
+          mkdir -p "$job_home" "$RUNNER_TEMP/tmp"
+          # The per-slot rustup home of the pre-store workflow. Nothing reads
+          # it now, and it counts against the slot's budget.
+          if [ -d "$state/rustup" ] && [ ! -L "$state/rustup" ]; then
+            chmod -R u+rwX -- "${state:?}/rustup" 2>/dev/null || true
+            rm -rf -- "${state:?}/rustup"
+            echo "removed the slot's unused rustup home: $state/rustup"
+          fi
           {
             echo "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}"
-            echo "RUSTUP_HOME=$state/rustup"
             echo "HOME=$job_home"
             echo "TMPDIR=$RUNNER_TEMP/tmp"
           } >> "$GITHUB_ENV"
@@ -376,20 +404,34 @@ jobs:
           exclude="$(git rev-parse --git-path info/exclude)"
           mkdir -p "$(dirname "$exclude")"
           grep -qx '/target' "$exclude" 2>/dev/null || echo '/target' >> "$exclude"
-          echo "target -> $cache ($((used_kb / 1048576)) GiB already built); RUSTUP_HOME -> $state/rustup ($CI_CACHE_SLOT)"
+          echo "target -> $cache ($((used_kb / 1048576)) GiB already built) ($CI_CACHE_SLOT)"
 
-      # rust-toolchain.toml pins this; keep every `toolchain:` line in step.
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: "1.95.0"
-          components: clippy, rustfmt
+      # The pinned toolchain, from the keyed, immutable store under the
+      # account's home (.github/actions/rust-toolchain-store; its README is the
+      # contract). It reads rust-toolchain.toml itself, so this job has no
+      # `toolchain:` line to keep in step. On the pool the first job per host
+      # installs the toolchain once, under a lock, and every later job verifies
+      # and reuses it; no job runs rustup against a home another job can reach
+      # (plan
+      # 2026-12-13-nilan-ci-runners-share-one-rustup-home-so-concurrent-jobs-corrupt-the-toolchain).
+      # ONE unconditional step: on a hosted machine the store starts empty, so
+      # it installs on every job, which is what dtolnay/rust-toolchain did
+      # there. It exports RUSTUP_HOME and RUSTUP_TOOLCHAIN and puts the entry's
+      # real cargo and rustc first on PATH, so no line below may use
+      # `cargo +<toolchain>`. Its `toolchain-store` annotation on this check
+      # run says which entry the job used and whether it installed it.
+      - name: Rust toolchain
+        uses: ./.github/actions/rust-toolchain-store
 
       # Hosted only. A self-hosted job builds in its registration's persistent
       # target (above) and must never SAVE into this repo's GitHub cache: the
       # key carries the OS (`Linux-x64`) but not the distro, so an entry saved
       # on a Debian 13 pool host would be restored by the next hosted ubuntu
       # run, with build-script and proc-macro binaries linked against a newer
-      # glibc than the hosted image's.
+      # glibc than the hosted image's. The key also hashes every CARGO* and
+      # RUST* variable in the environment, so the store's RUSTUP_HOME and
+      # RUSTUP_TOOLCHAIN are part of it by design: the hosted cache rebuilt
+      # cold once when the store replaced dtolnay/rust-toolchain here.
       - uses: Swatinem/rust-cache@v2
         if: runner.environment == 'github-hosted'
 
@@ -570,8 +612,8 @@ jobs:
           fi
           # The lib test binary's section runs from its `Running unittests
           # src/lib.rs (...qontinui_ci_exec-<hash>)` line to the next `Running`
-          # or `Doc-tests` line. Colour codes go first: dtolnay/rust-toolchain
-          # exports CARGO_TERM_COLOR=always.
+          # or `Doc-tests` line. Colour codes go first: this job sets
+          # CARGO_TERM_COLOR=always.
           awk '
             { gsub(/\033\[[0-9;]*[a-zA-Z]/, "") }
             /^[[:space:]]*(Running|Doc-tests)[[:space:]]/ {
