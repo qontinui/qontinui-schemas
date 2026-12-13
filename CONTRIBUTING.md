@@ -176,7 +176,7 @@ The required checks below are mechanically enforced by the `main-merge-gates` Re
 
 - `commitlint` — required on every PR.
 - `rust-ci` — required on every PR. Its `pull_request:` trigger has no path filter (see [`### Merge gates`](#merge-gates)); the `paths:` list in `rust-ci.yml` scopes the push-to-`main` trigger, not this one.
-- `check-drift` — required on every PR, for the same reason. `schema-drift.yml`'s `paths:` list (`rust/src/**`, the workflow file and both generated directories) likewise scopes only its push trigger.
+- `check-drift` — required on every PR, for the same reason. `schema-drift.yml`'s `paths:` list (which includes `rust/src/**`, the workflow file, both generated directories and the pending-registration files) likewise scopes only its push trigger.
 - `Gitleaks Secret Detection` — the `gitleaks` job of `secret-scan.yml`, whose `pull_request:` trigger has no path filter.
 - `consumer-gate` — the aggregating job of `runner-consumer-check.yml` (`if: always()`), whose `pull_request:` trigger has no path filter.
 - `provisioning-env-e2e-linux` — a job of `rust-ci.yml`, so it fires on every PR with `rust-ci`.
