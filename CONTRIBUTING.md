@@ -38,7 +38,7 @@ This repository follows these conventions:
 - Edit existing files in preference to creating new ones; keep changes scoped to the task.
 - No comments unless the *why* is non-obvious. Don't narrate what well-named code already says.
 - No backwards-compatibility shims unless explicitly requested.
-- Python (`src/`, `tests/`): format with `ruff format`, lint with `ruff check`, type-check with `mypy src/` (strict mode, configured in `pyproject.toml`), and test with `pytest`. All three tools (ruff, mypy, pytest) are Poetry dev dependencies, so run them through `poetry run`; the README's Development section lists the first three. TypeScript (`ts/`): there is no ESLint or Prettier config; from inside `ts/`, run `npm run typecheck` (`tsc` over the source and over the generated `.d.ts` files) and `npm test` (vitest). Rust (the Cargo workspace): run the four `cargo` commands (fmt, clippy, build, test) listed under [Test locally first](#test-locally-first) below.
+- Python (`src/`, `tests/`): format with `ruff format`, lint with `ruff check`, type-check with `mypy src/` (strict mode, configured in `pyproject.toml`), and test with `pytest`. All three tools (ruff, mypy, pytest) are Poetry dev dependencies, so run them through `poetry run`; the README's Development section lists the `ruff format`, `ruff check` and `mypy` commands. TypeScript (`ts/`): there is no ESLint or Prettier config; from inside `ts/`, run `npm run typecheck` (`tsc` over the source and over the generated `.d.ts` files) and `npm test` (vitest). Rust (the Cargo workspace): run the four `cargo` commands (fmt, clippy, build, test) listed under [Test locally first](#test-locally-first) below.
 - Every pull request against `main` must pass six required checks: `commitlint`, `rust-ci`, `check-drift`, `Gitleaks Secret Detection`, `consumer-gate` and `provisioning-env-e2e-linux` (listed under [Branch protection](#branch-protection) below; the first three are described under [CI & Merge Readiness](#ci--merge-readiness)). They come from `commitlint.yml`, `rust-ci.yml`, `schema-drift.yml`, `secret-scan.yml` and `runner-consumer-check.yml`. Every such PR also runs `python-tests.yml` (pytest), `ts-typecheck.yml` (`npm run typecheck` and `npm test` in `ts/`) and `release-pr-sanity.yml` (its `release-pr-sanity-test` job), which are not required checks. No workflow runs ruff or mypy, so run those yourself. `pre-commit run --all-files` runs `ruff check --fix` and generic file checks (YAML/JSON/TOML syntax, merge-conflict markers, large files, debug statements), but not `ruff format`, mypy or any tests.
 
 ## Submitting a change
@@ -172,11 +172,11 @@ If there's a related open PR, coordinate (or rebase onto it) rather than opening
 
 ### Branch protection
 
-The merge-gate set above is mechanically enforced by the `main-merge-gates` Repository Ruleset on `qontinui-schemas` `main` (ruleset id `16104588`, [admin UI](https://github.com/qontinui/qontinui-schemas/rules/16104588)). The rule blocks force-push, branch deletion, and any merge to `main` whose PR doesn't have these check contexts green:
+The required checks below are mechanically enforced by the `main-merge-gates` Repository Ruleset on `qontinui-schemas` `main` (ruleset id `16104588`, [admin UI](https://github.com/qontinui/qontinui-schemas/rules/16104588)). The rule blocks force-push, branch deletion, and any merge to `main` whose PR doesn't have these check contexts green:
 
 - `commitlint` — required on every PR.
 - `rust-ci` — required on every PR. Its `pull_request:` trigger has no path filter (see [`### Merge gates`](#merge-gates)); the `paths:` list in `rust-ci.yml` scopes the push-to-`main` trigger, not this one.
-- `check-drift` — required on every PR, for the same reason. `schema-drift.yml`'s `paths:` list (`rust/src/**` plus the workflow file) likewise scopes only its push trigger.
+- `check-drift` — required on every PR, for the same reason. `schema-drift.yml`'s `paths:` list (`rust/src/**`, the workflow file and both generated directories) likewise scopes only its push trigger.
 - `Gitleaks Secret Detection` — the `gitleaks` job of `secret-scan.yml`, whose `pull_request:` trigger has no path filter.
 - `consumer-gate` — the aggregating job of `runner-consumer-check.yml` (`if: always()`), whose `pull_request:` trigger has no path filter.
 - `provisioning-env-e2e-linux` — a job of `rust-ci.yml`, so it fires on every PR with `rust-ci`.
