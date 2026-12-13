@@ -1,0 +1,123 @@
+name: Rust toolchain store
+description: >-
+  Hands a job a pinned Rust toolchain from a keyed, immutable store under the
+  account's home, so that no job runs rustup against a home another job can
+  reach. Each toolchain is installed once, under a lock, into a private
+  directory, verified, sealed read-only, published by one rename, and verified
+  again before every use. Linux only. README.md beside this file is the
+  contract.
+
+inputs:
+  toolchain-file:
+    description: >-
+      The rust-toolchain.toml that names the request, relative to the step's
+      working directory. Read by a strict grammar that refuses what it does not
+      parse. NOT read when `channel` is given.
+    required: false
+    default: rust-toolchain.toml
+  channel:
+    description: >-
+      A pinned channel: a full version (1.95.0, 1.96.0-beta.2) or a dated one
+      (nightly-2026-12-01). A moving name (stable, beta, nightly, 1.95) is
+      refused. When given, the toolchain file is not read at all and the
+      request is this action's inputs alone.
+    required: false
+    default: ""
+  components:
+    description: >-
+      Components beyond the profile's, comma separated (clippy, rustfmt). When
+      `channel` is not given, a non-empty value replaces the file's list.
+    required: false
+    default: ""
+  targets:
+    description: >-
+      Targets beyond the host's, comma separated. When `channel` is not given,
+      a non-empty value replaces the file's list.
+    required: false
+    default: ""
+  profile:
+    description: >-
+      minimal, default or complete. Defaults to the file's, else minimal.
+    required: false
+    default: ""
+  store-root:
+    description: >-
+      The store's directory. Defaults to
+      <account home>/.cache/qontinui-rust-toolchains/v1, the home taken from
+      the passwd entry and never from $HOME. Must be an absolute path on a
+      local filesystem, and not under a .cache/<name>-ci directory.
+    required: false
+    default: ""
+  lock-wait:
+    description: >-
+      The longest, in seconds, this step waits for another job's install of the
+      same key. On expiry the step fails and prints who holds the lock.
+    required: false
+    default: "900"
+
+outputs:
+  entry:
+    description: The published entry. It is the RUSTUP_HOME this step exported.
+    value: ${{ steps.store.outputs.entry }}
+  toolchain-bin:
+    description: The entry's toolchain bin directory, holding the real cargo and rustc.
+    value: ${{ steps.store.outputs.toolchain-bin }}
+  role:
+    description: installed when this step installed the entry, reused when it found it.
+    value: ${{ steps.store.outputs.role }}
+  key:
+    description: The entry's key.
+    value: ${{ steps.store.outputs.key }}
+  lock-wait-ms:
+    description: Milliseconds this step spent waiting for the key's lock.
+    value: ${{ steps.store.outputs.lock-wait-ms }}
+  toolchain:
+    description: The toolchain name, <channel>-<host triple>. It is the RUSTUP_TOOLCHAIN this step exported.
+    value: ${{ steps.store.outputs.toolchain }}
+  verified-files:
+    description: How many files the toolchain's own manifests list, each found present before use.
+    value: ${{ steps.store.outputs.verified-files }}
+  lock-requested-ms:
+    description: Epoch milliseconds at which this step first asked for the key's lock.
+    value: ${{ steps.store.outputs.lock-requested-ms }}
+  lock-acquired-ms:
+    description: Epoch milliseconds at which this step got the lock under which its role was decided.
+    value: ${{ steps.store.outputs.lock-acquired-ms }}
+  install-started-ms:
+    description: Epoch milliseconds at which this step's install began. Empty when the role is reused.
+    value: ${{ steps.store.outputs.install-started-ms }}
+  install-ended-ms:
+    description: Epoch milliseconds at which this step published the entry. Empty when the role is reused.
+    value: ${{ steps.store.outputs.install-ended-ms }}
+  staging:
+    description: The private staging directory this step installed into, gone once published. Empty when the role is reused.
+    value: ${{ steps.store.outputs.staging }}
+
+runs:
+  using: composite
+  steps:
+    - id: store
+      shell: bash
+      # Inputs reach the script through the environment, never by expression
+      # interpolation into the script text.
+      env:
+        STORE_TOOLCHAIN_FILE: ${{ inputs.toolchain-file }}
+        STORE_CHANNEL: ${{ inputs.channel }}
+        STORE_COMPONENTS: ${{ inputs.components }}
+        STORE_TARGETS: ${{ inputs.targets }}
+        STORE_PROFILE: ${{ inputs.profile }}
+        STORE_ROOT: ${{ inputs.store-root }}
+        STORE_LOCK_WAIT: ${{ inputs.lock-wait }}
+      run: |
+        # The helper's test seams are for store-test.sh alone. They are removed
+        # here, and the helper refuses to start with one set under Actions.
+        unset RUST_TOOLCHAIN_STORE_TEST_INSTALLER RUST_TOOLCHAIN_STORE_TEST_INIT_FILE \
+          RUST_TOOLCHAIN_STORE_TEST_HOST_TRIPLE RUST_TOOLCHAIN_STORE_TEST_FSTYPE
+        bash "$GITHUB_ACTION_PATH/store.sh" ensure \
+          --toolchain-file "$STORE_TOOLCHAIN_FILE" \
+          --channel "$STORE_CHANNEL" \
+          --components "$STORE_COMPONENTS" \
+          --targets "$STORE_TARGETS" \
+          --profile "$STORE_PROFILE" \
+          --store-root "$STORE_ROOT" \
+          --lock-wait "$STORE_LOCK_WAIT"
