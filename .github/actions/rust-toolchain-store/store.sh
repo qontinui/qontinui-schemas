@@ -54,14 +54,18 @@
 # `rustc -vV` or `cargo -V` gave no answer of its own. That is: `timeout`
 # stopped it at its bound (124), `timeout` itself failed (125), the binary
 # could not be invoked (126), `timeout` said it failed to run the command
-# (127 with that text), it died of a signal (any status above 128), or this
-# machine has no `timeout`. That says nothing about the tree, so an entry is
+# (127 with that text), it ended with a status of 128 or above (a death by
+# signal), or this machine has no `timeout`. That says nothing about the tree, so an entry is
 # left where it is and only this job fails. An entry is moved aside on
 # evidence of damage alone: a name that is not a directory, a missing record
 # or listed file, an unsafe manifest path, a rustc or cargo with no execute
 # bit, or one that was STARTED and exited with a status of its own from 1 to
 # 123, or with 127 (the loader's status for a binary it could not load), or
 # reported another version.
+#
+# REQUIRES GNU coreutils `timeout`: the split of exit 127 above matches the
+# text GNU `timeout` prints when it cannot run a command. Another `timeout`
+# words it differently, and a binary it could not start would read as damage.
 #
 # TEST SEAMS. store-test.sh sets these; action.yml unsets every one before it
 # calls this file, and this file refuses to start when one is set while
@@ -398,12 +402,15 @@ verify_home() { # rustup-home published(0|1)
     if [ ! -x "$root/bin/$want" ]; then VERIFY_WHY="bin/$want is not an executable file"; return 1; fi
   done
   probe "rustc -vV" "$root/bin/rustc" -vV || return "$?"
-  # A here-string and an awk that reads all of it: no writer to cut off.
+  # A here-string and an awk that reads all of it: no writer to cut off. The
+  # release line is searched for, so lines printed before it do not matter.
   version=$(awk '/^release: / && !seen { sub(/^release: /, ""); print; seen = 1 }' <<<"$PROBE_OUT")
   if ! version_matches_channel "$version"; then VERIFY_WHY="rustc reports release '$version', not channel $CHANNEL"; return 1; fi
   RUSTC_VERSION=$version
   probe "cargo -V" "$root/bin/cargo" -V || return "$?"
-  version=$(awk 'NR == 1 { print $2 }' <<<"$PROBE_OUT")
+  # cargo's own line, wherever it is: the capture holds stderr too, and a
+  # warning or a loader message printed first is not a version.
+  version=$(awk '$1 == "cargo" && !seen { print $2; seen = 1 }' <<<"$PROBE_OUT")
   if ! version_matches_channel "$version"; then VERIFY_WHY="cargo reports version '$version', not channel $CHANNEL"; return 1; fi
   CARGO_VERSION=$version
   return 0
@@ -413,17 +420,17 @@ verify_home() { # rustup-home published(0|1)
 # PROBE_OUT. Returns 0 when it exited 0. Otherwise VERIFY_WHY is set and the
 # status says which kind of failure it was:
 #   1  it was STARTED and exited with a status of its own: 1 to 123, or 127
-#      without `timeout`'s "failed to run command" text. 127 is what the
-#      dynamic loader exits with for a binary it could not load, and what the
-#      shell gives for a truncated one, so the binary on disk is at fault.
-#      That is evidence about the tree.
+#      without `timeout`'s "failed to run command" text. A binary that was
+#      started and exits 127 is taken to be at fault on disk; a stand-in that
+#      exits 127 itself is the case tested. That is evidence about the tree.
 #   2  it gave no answer of its own. `timeout` stopped it at the bound (124);
 #      `timeout` itself failed (125); the binary was found and could not be
 #      invoked (126); `timeout` printed "failed to run command" (127: the file,
-#      its interpreter or its loader was not found); it died of a signal (any
-#      status above 128: 137 is SIGKILL, which is also what an out-of-memory
-#      kill gives, and an abort or a segmentation fault is in this arm too,
-#      whatever caused it); or this machine has no `timeout`. None of those is
+#      its interpreter or its loader was not found); it ended with a status
+#      of 128 or above (128 plus a signal's number is a death by that signal:
+#      137 is SIGKILL, which is also what an out-of-memory kill gives, and an
+#      abort or a segmentation fault is in this arm too, whatever caused it);
+#      or this machine has no `timeout`. None of those is
 #      taken as evidence about the tree, because acting on it would take the
 #      entry from jobs still building from it.
 #
@@ -451,7 +458,7 @@ probe() { # label command...
       return 1
       ;;
   esac
-  if [ "$rc" -gt 128 ]; then VERIFY_WHY="$label died of a signal (exit $rc)"; return 2; fi
+  if [ "$rc" -ge 128 ]; then VERIFY_WHY="$label ended with exit $rc, which is 128 or above: a death by signal, not an answer of its own"; return 2; fi
   VERIFY_WHY="$label ran and failed (exit $rc): ${PROBE_OUT:0:300}"
   return 1
 }
@@ -574,10 +581,15 @@ fetch_rustup_init() { # destination
   chmod u+x -- "$dest"
 }
 
+# Runs an installer with every `::` in what it prints broken up, as
+# proof-leg.sh does, so no line of its output can start a workflow command.
+# Its two streams come out as one. The status is the installer's (pipefail).
+neutralised() { "$@" 2>&1 | sed -e 's/::/: :/g'; }
+
 install_into_staging() {
   if [ -n "${RUST_TOOLCHAIN_STORE_TEST_INSTALLER:-}" ]; then
     local seam_rc=0
-    "$RUST_TOOLCHAIN_STORE_TEST_INSTALLER" "$STAGING" "$CHANNEL" "$TRIPLE" "$PROFILE" "$COMPONENTS" "$TARGETS" || seam_rc=$?
+    neutralised "$RUST_TOOLCHAIN_STORE_TEST_INSTALLER" "$STAGING" "$CHANNEL" "$TRIPLE" "$PROFILE" "$COMPONENTS" "$TARGETS" || seam_rc=$?
     [ "$seam_rc" -eq 0 ] || die "the stand-in installer exited $seam_rc. Nothing was published."
     return 0
   fi
@@ -603,7 +615,7 @@ install_into_staging() {
   local rc=0
   (
     cd "$STAGING"
-    env -u RUSTUP_TOOLCHAIN RUSTUP_HOME="$STAGING" CARGO_HOME="$STAGING/cargo" "$init" "${args[@]}"
+    neutralised env -u RUSTUP_TOOLCHAIN RUSTUP_HOME="$STAGING" CARGO_HOME="$STAGING/cargo" "$init" "${args[@]}"
   ) || rc=$?
   if [ "${GITHUB_ACTIONS:-}" = true ]; then echo "::endgroup::"; fi
   [ "$rc" -eq 0 ] || die "rustup-init exited $rc installing $CHANNEL for $TRIPLE. Nothing was published; re-run the job."

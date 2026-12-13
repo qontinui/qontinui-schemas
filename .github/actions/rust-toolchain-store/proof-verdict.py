@@ -51,10 +51,17 @@ HEX64 = re.compile(r"[0-9a-f]{64}")
 RUN_RE = re.compile(r"[0-9]+-[0-9]+")
 # Exit statuses of a write attempt that the sealed tree did not refuse, because
 # the attempt gave no answer of its own. `timeout -k` exits 124 when it had to
-# end the command and 137 when it had to kill it; 125 when `timeout` itself
-# failed; 126 and 127 when the command could not be invoked or was not found.
-# The write did not succeed, but nothing was shown to REFUSE it either.
-NO_ANSWER = (124, 125, 126, 127, 137)
+# end the command; 125 when `timeout` itself failed; 126 and 127 when the
+# command could not be invoked or was not found. 128 or above is a death by
+# signal (137 when `timeout` had to kill it, 134 an abort, 139 a segmentation
+# fault), the same line store.sh draws for its probes. The write did not
+# succeed, but nothing was shown to REFUSE it either.
+NO_ANSWER = (124, 125, 126, 127)
+SIGNAL_FLOOR = 128
+
+
+def no_answer(rc: int) -> bool:
+    return rc in NO_ANSWER or rc >= SIGNAL_FLOOR
 
 
 class Missing(Exception):
@@ -149,7 +156,8 @@ class Verdict:
             if leg is None:
                 ok = False
                 cells.append(problem)
-            elif leg.get("schema") != 1 or leg.get("leg") != label:
+            # Exactly the integer 1: True and 1.0 both compare equal to it.
+            elif type(leg.get("schema")) is not int or leg.get("schema") != 1 or leg.get("leg") != label:
                 ok = False
                 cells.append(f"schema {leg.get('schema')!r}, leg {leg.get('leg')!r}: not leg-{label}'s schema-1 evidence")
             else:
@@ -271,7 +279,7 @@ class Verdict:
 
     def write_failed(self):
         rc_a, rc_b = self.both(number, "write_rc")
-        ok = all(rc != 0 and rc not in NO_ANSWER for rc in (rc_a, rc_b))
+        ok = all(rc != 0 and not no_answer(rc) for rc in (rc_a, rc_b))
         return ok, self.write_cell(self.a, rc_a), self.write_cell(self.b, rc_b)
 
     @staticmethod
@@ -280,8 +288,8 @@ class Verdict:
         tail = f": {why}" if isinstance(why, str) and why else ""
         if rc == 0:
             return "exit 0: the write SUCCEEDED"
-        if rc in NO_ANSWER:
-            return f"exit {rc}: stopped or not started, so whether the entry refuses a write is UNKNOWN"
+        if no_answer(rc):
+            return f"exit {rc}: stopped, killed or not started, so whether the entry refuses a write is UNKNOWN"
         return f"exit {rc}{tail}"
 
     def commands_succeeded(self):
