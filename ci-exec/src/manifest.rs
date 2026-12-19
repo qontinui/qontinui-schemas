@@ -1567,7 +1567,7 @@ pub(crate) fn validate_image_tag(tag: &str) -> Result<(), String> {
     {
         return Err(format!(
             "version {tag:?} is a floating tag, not a pinned image version — pin one that names \
-             a version (e.g. \"pg16\", \"7-alpine\"). An unpinned image makes two dispatches of \
+             a version (e.g. \"pg16\", \"9.2.1-alpine\"). An unpinned image makes two dispatches of \
              the same commit incomparable, and for a true pin add digest = \"sha256:…\" (a tag \
              is a mutable pointer; a digest is not)"
         ));
@@ -2225,7 +2225,7 @@ required = true
                 .unwrap_err();
         assert!(err.contains("[[jobs.steps]]"), "got: {err}");
         let err = parse_and_validate(&format!(
-            "{V2}\n[[services]]\nname = \"redis\"\nversion = \"7-alpine\"\n"
+            "{V2}\n[[services]]\nname = \"redis\"\nversion = \"9.2.1-alpine\"\n"
         ))
         .unwrap_err();
         assert!(err.contains("[[jobs.services]]"), "got: {err}");
@@ -2284,7 +2284,7 @@ command = ["cargo", "fmt", "--check"]
     #[test]
     fn v1_reads_as_one_job_named_ci() {
         let m = parse_and_validate(&format!(
-            "{VALID}\n[[services]]\nname = \"redis\"\nversion = \"7-alpine\"\n"
+            "{VALID}\n[[services]]\nname = \"redis\"\nversion = \"9.2.1-alpine\"\n"
         ))
         .expect("valid");
         assert_eq!(m.schema_version, 1);
@@ -3126,7 +3126,7 @@ command = ["pytest"]
     #[test]
     fn duplicate_and_same_kind_services_rejected() {
         let err = parse_and_validate(
-            "version = 1\n[[services]]\nname = \"redis\"\nversion = \"7-alpine\"\n\
+            "version = 1\n[[services]]\nname = \"redis\"\nversion = \"9.2.1-alpine\"\n\
              [[services]]\nname = \"redis\"\nversion = \"7.2\"\n\
              [[steps]]\nname = \"x\"\ncommand = [\"true\"]\n",
         )

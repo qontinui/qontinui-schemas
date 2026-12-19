@@ -3463,13 +3463,26 @@ pub fn coverage_report(
                     let mut kinds = Vec::new();
                     let mut wf_svcs: Vec<(String, String, Option<String>)> = Vec::new();
                     for svc in &job.services {
+                        let before = scratch.items.len();
                         match map_service(svc, "", &mut kinds, &mut scratch) {
                             Some(t) => wf_svcs.push(t),
-                            None => caveats.push(format!(
-                                "uses service {} ({}), which the manifest cannot declare",
-                                svc.key,
-                                svc.image.as_deref().unwrap_or("no image")
-                            )),
+                            None => {
+                                // Carry map_service's own reason: "cannot declare" alone
+                                // misleads for a Redis image, which the manifest CAN
+                                // declare as `redis` under a Valkey tag.
+                                let why = scratch
+                                    .items
+                                    .get(before..)
+                                    .and_then(|new| new.last())
+                                    .map(|i| format!(": {}", i.detail))
+                                    .unwrap_or_default();
+                                caveats.push(format!(
+                                    "uses service {} ({}), which the manifest cannot declare \
+                                     as written{why}",
+                                    svc.key,
+                                    svc.image.as_deref().unwrap_or("no image")
+                                ));
+                            }
                         }
                     }
                     let m_svcs: Vec<(String, String, Option<String>)> = mj
@@ -3825,7 +3838,10 @@ mod tests {
             let (mapped, notes) = map_one(redis);
             assert_eq!(mapped, None, "{redis}");
             assert!(
-                notes.iter().any(|n| n.contains("valkey/valkey")),
+                // The Redis arm's own text: the generic not-in-registry
+                // message also names valkey/valkey, so that alone would not
+                // tell the two arms apart.
+                notes.iter().any(|n| n.contains("is Redis, but")),
                 "{redis}: {notes:?}"
             );
         }

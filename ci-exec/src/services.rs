@@ -315,9 +315,13 @@ static KNOWN_SERVICES: &[ServiceSpec] = &[
     // The Redis-protocol service is Valkey (BSD-3), the server the canonical
     // stack pins (`valkey/valkey:<tag>@sha256:<digest>` in qontinui-stack's
     // `docker-compose.yml`). The name and kind stay `redis`, so a manifest's
-    // declaration, the `redis-cli ping` readiness probe (the Valkey image
-    // ships `redis-cli`) and the `redis://` exports are unchanged; a manifest
-    // that declares `redis` gives a Valkey tag or digest.
+    // declaration, the `redis-cli ping` readiness probe and the `redis://`
+    // exports are unchanged; a manifest that declares `redis` gives a Valkey
+    // tag or digest. The probe works because the image ships `redis-cli` as a
+    // compatibility link: in `valkey/valkey:9.2.1-alpine@sha256:89a978da…`
+    // (checked 2026-12-19) `/usr/local/bin/redis-cli -> valkey-cli`. That link
+    // is an install-time choice upstream may drop, so a later Valkey pin is
+    // re-checked the same way, or the probe moves to `valkey-cli`.
     ServiceSpec {
         name: "redis",
         kind: ServiceKind::Redis,
