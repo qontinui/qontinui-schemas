@@ -3803,7 +3803,9 @@ mod tests {
         assert!(!diagnostic_condition("success() || failure()"));
     }
 
-    fn map_one(image: &str) -> (Option<(String, String, Option<String>)>, Vec<String>) {
+    type Mapped = Option<(String, String, Option<String>)>;
+
+    fn map_one(image: &str) -> (Mapped, Vec<String>) {
         let svc = gha::Service {
             key: "cache".to_string(),
             image: Some(image.to_string()),
