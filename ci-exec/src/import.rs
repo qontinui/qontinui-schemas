@@ -704,14 +704,34 @@ fn map_service(
     let (name, kind) = match repo {
         "postgres" => ("postgres", "postgres"),
         "pgvector/pgvector" => ("postgres-pgvector", "postgres"),
-        "redis" => ("redis", "redis"),
+        // The registry's `redis` entry runs Valkey (`valkey/valkey`), so a
+        // workflow on Valkey maps onto it with its tag and digest verbatim.
+        "valkey/valkey" => ("redis", "redis"),
+        // A Redis image is refused rather than mapped: its tag and digest name
+        // a Redis release, and carried onto `valkey/valkey` a digest names a
+        // manifest in the wrong repository and a Redis-only tag (`7.4-alpine`)
+        // names no image at all. The importer has no Valkey pin of its own to
+        // substitute, so the honest output is the refusal and its reason.
+        "redis" => {
+            ctx.push(
+                ItemKind::Untranslated,
+                &sloc,
+                format!(
+                    "image {image} is Redis, but the registry's redis entry runs valkey/valkey \
+                     — a Redis tag or digest names no Valkey image; move the workflow to \
+                     valkey/valkey:<tag>[@<digest>] and re-import"
+                ),
+            );
+            return None;
+        }
         other => {
             ctx.push(
                 ItemKind::Untranslated,
                 &sloc,
                 format!(
                     "image {other} is not in the closed service registry (known: postgres, \
-                     postgres-pgvector, redis) — refused; a manifest cannot name an image"
+                     pgvector/pgvector, valkey/valkey) — refused; a manifest cannot name an \
+                     image"
                 ),
             );
             return None;
@@ -3768,6 +3788,47 @@ mod tests {
         assert!(!diagnostic_condition("always()"));
         assert!(!diagnostic_condition("${{ !cancelled() }}"));
         assert!(!diagnostic_condition("success() || failure()"));
+    }
+
+    fn map_one(image: &str) -> (Option<(String, String, Option<String>)>, Vec<String>) {
+        let svc = gha::Service {
+            key: "cache".to_string(),
+            image: Some(image.to_string()),
+            other_keys: Vec::new(),
+        };
+        let mut ctx = Ctx {
+            items: Vec::new(),
+            tools: Vec::new(),
+            siblings: Vec::new(),
+        };
+        let mut kinds = Vec::new();
+        let mapped = map_service(&svc, "wf.yml › j", &mut kinds, &mut ctx);
+        let notes = ctx.items.iter().map(|i| i.detail.clone()).collect();
+        (mapped, notes)
+    }
+
+    /// The `redis` registry entry runs Valkey, so a Valkey image maps onto it
+    /// verbatim and a Redis image is refused with the reason, never carried
+    /// onto `valkey/valkey` under a tag or digest that names a Redis release.
+    #[test]
+    fn redis_entry_imports_valkey_and_refuses_redis() {
+        let digest = format!("sha256:{}", "c".repeat(64));
+        assert_eq!(
+            map_one("valkey/valkey:9.2.1-alpine").0,
+            Some(("redis".into(), "9.2.1-alpine".into(), None))
+        );
+        assert_eq!(
+            map_one(&format!("docker.io/valkey/valkey:9.2.1-alpine@{digest}")).0,
+            Some(("redis".into(), "9.2.1-alpine".into(), Some(digest.clone())))
+        );
+        for redis in ["redis:7-alpine", &format!("redis:7.4.11-alpine@{digest}")] {
+            let (mapped, notes) = map_one(redis);
+            assert_eq!(mapped, None, "{redis}");
+            assert!(
+                notes.iter().any(|n| n.contains("valkey/valkey")),
+                "{redis}: {notes:?}"
+            );
+        }
     }
 
     #[test]

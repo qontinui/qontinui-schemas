@@ -1771,7 +1771,7 @@ mod tests {
             .provision_with(
                 &[
                     declared("postgres-pgvector", "pg16"),
-                    declared("redis", "7-alpine"),
+                    declared("redis", "9.2.1-alpine"),
                 ],
                 &["qontinui-no-such-container-runtime"],
                 Duration::from_millis(10),
@@ -1966,7 +1966,7 @@ mod tests {
         let mut lines = Vec::new();
         let err = stack
             .provision_with(
-                &[declared("redis", "7-alpine")],
+                &[declared("redis", "9.2.1-alpine")],
                 &["docker"],
                 Duration::from_secs(5),
                 &mut |l| lines.push(l),
@@ -2346,7 +2346,7 @@ mod tests {
         let exports = stack
             .provision_with(
                 &[
-                    declared("redis", "7-alpine"),
+                    declared("redis", "9.2.1-alpine"),
                     declared("postgres-pgvector", "pg16"),
                 ],
                 CONTAINER_RUNTIMES,
@@ -2474,7 +2474,7 @@ mod tests {
         let err = stack
             .provision_with(
                 &[
-                    declared("redis", "7-alpine"),
+                    declared("redis", "9.2.1-alpine"),
                     declared("postgres", "16-qontinui-does-not-exist"),
                 ],
                 CONTAINER_RUNTIMES,
