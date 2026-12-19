@@ -1555,7 +1555,7 @@ pub(crate) fn validate_image_tag(tag: &str) -> Result<(), String> {
         return Err(format!("version {tag:?} may only contain [A-Za-z0-9._-]"));
     }
     // A tag that carries no digit is a moving alias, not a version:
-    // `latest`, `stable`, `alpine`, `bookworm`. `pg16` and `7-alpine` are
+    // `latest`, `stable`, `alpine`, `bookworm`. `pg16` and `9.2.1-alpine` are
     // versions. The named list below is redundant with that rule and kept
     // anyway, because the error it produces is the one an author needs.
     const FLOATING: &[&str] = &[
@@ -2268,7 +2268,7 @@ name = "test"
 command = ["cargo", "test"]
 [[jobs.services]]
 name = "redis"
-version = "7-alpine"
+version = "9.2.1-alpine"
 
 [[jobs]]
 name = "nightly"
@@ -3012,7 +3012,7 @@ version = "pg16"
 
 [[services]]
 name = "redis"
-version = "7-alpine"
+version = "9.2.1-alpine"
 
 [[steps]]
 name = "test"
@@ -3049,7 +3049,7 @@ command = ["pytest"]
             assert!(err.contains("floating tag"), "{bad}: got {err}");
         }
         // And the pinned ones the fleet actually uses are accepted.
-        for good in ["pg16", "7-alpine", "16.4", "16"] {
+        for good in ["pg16", "9.2.1-alpine", "16.4", "16"] {
             let text = format!(
                 "version = 1\n[[services]]\nname = \"postgres\"\nversion = {good:?}\n\
                  [[steps]]\nname = \"x\"\ncommand = [\"true\"]\n"

@@ -4957,6 +4957,33 @@ jobs:
         assert!(has_caveat(&r, "j", "runs with CI=false"), "{:#?}", r.jobs);
     }
 
+    /// The shadow comparison's caveat for a service the manifest cannot carry
+    /// keeps map_service's reason: a Redis image is declarable as `redis`
+    /// under a Valkey tag, so a bare "cannot declare" would point the reader
+    /// at the wrong fix.
+    #[test]
+    fn shadow_caveat_keeps_the_redis_refusal_reason() {
+        let wf = "on: pull_request\njobs:\n  j:\n    runs-on: ubuntu-latest\n    services:\n      cache:\n        image: redis:7-alpine\n    steps:\n      - run: pytest\n";
+        let manifest_text = "version = 2\n[[jobs]]\nname = \"ci\"\n[[jobs.services]]\nname = \"redis\"\nversion = \"9.2.1-alpine\"\n[[jobs.steps]]\nname = \"m\"\ncommand = [\"pytest\"]\n";
+        let m = manifest::parse_and_validate(manifest_text).unwrap();
+        let r = coverage_report(
+            "ci.toml",
+            &m,
+            &[WorkflowSource {
+                label: "w.yml".into(),
+                text: wf.to_string(),
+            }],
+            "main",
+        )
+        .unwrap();
+        assert!(
+            has_caveat(&r, "j", "uses service cache (redis:7-alpine)"),
+            "{:#?}",
+            r.jobs
+        );
+        assert!(has_caveat(&r, "j", "is Redis, but"), "{:#?}", r.jobs);
+    }
+
     /// Round 7 of the Phase 8 review: every probe from the reviewer's
     /// `probe4` crate (the E-series and the P-series). None is COVERED. A
     /// probe whose workflow job is otherwise equivalent is blocked ONLY by
