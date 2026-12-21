@@ -139,8 +139,8 @@
 #    key); tool provisioning is what runner#1017 adds. So this lane provisions
 #    NOTHING, and "needs nothing" is emphatically not what that means: every
 #    step below assumes the Rust toolchain rust-toolchain.toml pins (1.95.0)
-#    WITH the `clippy` and `rustfmt` components. The Actions lane installs it
-#    with `dtolnay/rust-toolchain`, which is an Action, not a command. On a CI
+#    WITH the `clippy` and `rustfmt` components. The Actions lane takes it
+#    from `.github/actions/rust-toolchain-store`, an Action, not a command. On a CI
 #    node that manages Rust through rustup, the pin is provisioned IMPLICITLY:
 #    the first cargo call (`cargo fetch --locked`) auto-installs 1.95.0 with
 #    both components, unless RUSTUP_AUTO_INSTALL=0. A node without rustup (a

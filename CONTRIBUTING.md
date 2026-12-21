@@ -33,34 +33,34 @@ Trivial changes (typo fixes, single-line documentation tweaks) still benefit fro
 
 ## Code style
 
-This repository follows the conventions documented in `CLAUDE.md` (project root). Highlights:
+This repository follows these conventions:
 
 - Edit existing files in preference to creating new ones; keep changes scoped to the task.
 - No comments unless the *why* is non-obvious. Don't narrate what well-named code already says.
 - No backwards-compatibility shims unless explicitly requested.
-- For Python: Black + ruff. For TypeScript/JavaScript: project's Prettier + ESLint config. For Rust: `cargo fmt` + `cargo clippy`.
-- Run the test suite before opening a PR. CI will reject unformatted or lint-failing code.
+- Python (`src/`, `tests/`): format with `ruff format`, lint with `ruff check`, type-check with `mypy src/` (strict mode, configured in `pyproject.toml`), and test with `pytest`. All three tools (ruff, mypy, pytest) are Poetry dev dependencies, so run them through `poetry run`; the README's Development section lists the `ruff format`, `ruff check` and `mypy` commands. TypeScript (`ts/`): there is no ESLint or Prettier config; from inside `ts/`, run `npm run typecheck` (`tsc` over the source and over the generated `.d.ts` files) and `npm test` (vitest). Rust (the Cargo workspace): run the four `cargo` commands (fmt, clippy, build, test) listed under [Test locally first](#test-locally-first) below.
+- Every pull request against `main` must pass six required checks: `commitlint`, `rust-ci`, `check-drift`, `Gitleaks Secret Detection`, `consumer-gate` and `provisioning-env-e2e-linux` (listed under [Branch protection](#branch-protection) below; the first three are described under [CI & Merge Readiness](#ci--merge-readiness)). They come from `commitlint.yml`, `rust-ci.yml`, `schema-drift.yml`, `secret-scan.yml` and `runner-consumer-check.yml`. Every such PR also runs `python-tests.yml` (pytest), `ts-typecheck.yml` (`npm run typecheck` and `npm test` in `ts/`) and `release-pr-sanity.yml` (its `release-pr-sanity-test` job), which are not required checks. No workflow runs ruff or mypy, so run those yourself. `pre-commit run --all-files` runs `ruff check --fix` and generic file checks (YAML/JSON/TOML syntax, merge-conflict markers, large files, debug statements), but not `ruff format`, mypy or any tests.
 
 ## Submitting a change
 
 1. Fork the repository and create a feature branch.
 2. Make your change. Add tests where appropriate.
-3. Run the local checks (lint, format, tests) — the per-repo `README` documents the exact commands.
+3. Run the local checks for each language you touched (format, lint, type-check, tests) — the Code style section above names the commands.
 4. Open a pull request against `main`. Describe the *why* in the PR body, not the *what* — the diff already shows the *what*.
 5. Ensure every commit carries a `Signed-off-by` trailer (`git commit -s`).
 6. A maintainer will review. Expect feedback; we keep the bar high because every change becomes part of the shipped product.
 
 ## CI & Merge Readiness
 
-A PR is ready to merge when every required workflow is green on the PR's HEAD commit. This repo's CI is small — three real merge gates plus three release-time workflows. Don't conflate them.
+A PR is ready to merge when every required workflow is green on the PR's HEAD commit. This repo's CI is small — six required checks (the three merge gates described below plus the three more listed under [Branch protection](#branch-protection)) plus two release-time workflows, the candidate-ref run coord's merge train lands on, and a few that are not required checks (the non-required PR workflows — coord's merge train still holds a PR on a red one unless an operator overrides it — and a daily audit on `main`). Don't conflate them.
 
 ### Merge gates
 
-These must be green on your PR before merge:
+These three, and the three further required checks listed under [Branch protection](#branch-protection) (`Gitleaks Secret Detection`, `consumer-gate`, `provisioning-env-e2e-linux`), must be green on your PR before merge:
 
 - `commitlint.yml` — runs on every PR (`commitlint`). Hard-enforces conventional-commits via `@commitlint/config-conventional`. PRs with non-conforming commit messages must rewrite history before merge. (The *why* — release-please derives version bumps from these — lives in [`## Releasing`](#releasing).)
 - `rust-ci.yml` — `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo build --workspace --all-targets`, `cargo test --workspace` on `ubuntu-latest` (`rust-ci`). **Runs on every PR.** Its `pull_request:` trigger carries no path filter, deliberately: branch protection matches check-runs created by the `pull_request` event, so a path-filtered trigger that doesn't fire leaves the required check permanently "missing" and unsatisfiable short of admin bypass. The `paths:` list in that file (`Cargo.toml`, `Cargo.lock`, `rust/**`, `rust-runner-client/**`, `rust-vision-core/**`, `code-graph/**`, `fleet-nouns.toml` and `.github/scripts/fleet-nouns-portability.*` (validated only by a `rust/tests` test and this workflow's cross-engine step), `glossary/**` (validated only by `rust/tests/glossary_source.rs`), and the workflow file) filters the **push-to-`main`** trigger only — and it enumerates the whole cargo workspace, because a version that omitted two members once let a break land on `main` uncompiled.
-- `schema-drift.yml` — regenerates the TS + Python bindings via the qontinui-runner codegen script and fails on drift (`check-drift`). **Also runs on every PR** — same no-path-filter reasoning. Its `paths:` list — `rust/src/**`, the workflow file, **and both generated directories** (`ts/src/generated/**`, `src/qontinui_schemas/generated/**`) — likewise filters only the push-to-`main` trigger. The generated directories are load-bearing there rather than tidiness: a bindings-only PR (the whole class the sibling resolver exists to unblock) touches neither of the other two entries, and since `candidate-ci.yml` excludes `check-drift` from candidate refs, that push run is the only post-merge measurement this gate ever gets. If it goes red, regenerate locally via the qontinui-runner sibling checkout (or download the `regenerated-bindings` artifact that the failing run uploads) and commit the result.
+- `schema-drift.yml` — regenerates the TS + Python bindings via the qontinui-runner codegen script and fails on drift (`check-drift`). **Also runs on every PR** — same no-path-filter reasoning. Its `paths:` list — `rust/src/**`, the workflow file, **both generated directories** (`ts/src/generated/**`, `src/qontinui_schemas/generated/**`), the declared-wait file `codegen/pending-registration.toml`, and the two scripts that read it (`scripts/check-generated-drift.sh`, `scripts/pending_registration.py`) — likewise filters only the push-to-`main` trigger. The generated directories are load-bearing there rather than tidiness: a bindings-only PR that declares no pending registration touches none of the other entries, and since `candidate-ci.yml` excludes `check-drift` from candidate refs, that push run is the only post-merge measurement this gate ever gets. If it goes red, regenerate locally via the qontinui-runner sibling checkout (or download the `regenerated-bindings` artifact that the failing run uploads) and commit the result.
 
   **If the bindings you are committing belong to a type that does not exist on qontinui-runner `main` yet, regenerating cannot help you** — and that is the common case for a "regenerate bindings for `<type>`" PR, because the Rust type is authored in qontinui-runner and this repo carries only the generated output. Regenerating against runner `main` *deletes* the very files your PR adds, so `check-drift` reds no matter what you push here. The missing input is in the other repo.
 
@@ -172,13 +172,16 @@ If there's a related open PR, coordinate (or rebase onto it) rather than opening
 
 ### Branch protection
 
-The merge-gate set above is mechanically enforced by the `main-merge-gates` Repository Ruleset on `qontinui-schemas` `main` (ruleset id `16104588`, [admin UI](https://github.com/qontinui/qontinui-schemas/rules/16104588)). The rule blocks force-push, branch deletion, and any merge to `main` whose PR doesn't have these check contexts green:
+The required checks below are mechanically enforced by the `main-merge-gates` Repository Ruleset on `qontinui-schemas` `main` (ruleset id `16104588`, [admin UI](https://github.com/qontinui/qontinui-schemas/rules/16104588)). The rule blocks force-push, branch deletion, and any merge to `main` whose PR doesn't have these check contexts green:
 
 - `commitlint` — required on every PR.
 - `rust-ci` — required on every PR. Its `pull_request:` trigger has no path filter (see [`### Merge gates`](#merge-gates)); the `paths:` list in `rust-ci.yml` scopes the push-to-`main` trigger, not this one.
-- `check-drift` — required on every PR, for the same reason. `schema-drift.yml`'s `paths:` list (`rust/src/**` plus the workflow file) likewise scopes only its push trigger.
+- `check-drift` — required on every PR, for the same reason. `schema-drift.yml`'s `paths:` list (which includes `rust/src/**`, the workflow file, both generated directories, `codegen/pending-registration.toml`, `scripts/check-generated-drift.sh` and `scripts/pending_registration.py`) likewise scopes only its push trigger.
+- `Gitleaks Secret Detection` — the `gitleaks` job of `secret-scan.yml`, whose `pull_request:` trigger has no path filter.
+- `consumer-gate` — the aggregating job of `runner-consumer-check.yml` (`if: always()`), whose `pull_request:` trigger has no path filter.
+- `provisioning-env-e2e-linux` — a job of `rust-ci.yml`, so it fires on every PR with `rust-ci`.
 
-Required-when-run is the rulesets default: checks that didn't trigger on a PR don't show as `pending` and don't block merge. For these three the trigger always fires, so in practice all three are always required. PRs also have to go through a pull request — direct push to `main` is blocked.
+Required-when-run is the rulesets default: checks that didn't trigger on a PR don't show as `pending` and don't block merge. For these six the trigger always fires on a PR, so in practice all six are always required. PRs also have to go through a pull request — direct push to `main` is blocked.
 
 #### Admin bypass
 
@@ -197,7 +200,7 @@ When you legitimately need to merge a red PR — documented infrastructure block
 2. Click `Merge` on the PR. GitHub surfaces a "Bypass branch protections" prompt for org admins. Select "Bypass and merge."
 3. Note in the merge commit message which rule was bypassed and why.
 
-If a rule fires unexpectedly — e.g. a `.github/workflows/*.yml` job was renamed and the check context the ruleset pins no longer matches — update the ruleset, don't override repeatedly. Renaming a workflow job is a silent ruleset break: the ruleset references check contexts by name (`commitlint`, `rust-ci`, `check-drift`), and those names follow each workflow file's `jobs.<id>`. Sync the ruleset whenever those rename.
+If a rule fires unexpectedly — e.g. a `.github/workflows/*.yml` job was renamed and the check context the ruleset pins no longer matches — update the ruleset, don't override repeatedly. Renaming a workflow job is a silent ruleset break: the ruleset references check contexts by name (`commitlint`, `rust-ci`, `check-drift`, `Gitleaks Secret Detection`, `consumer-gate`, `provisioning-env-e2e-linux`), and those names follow each job's `name:` where it sets one (`secret-scan.yml`'s `gitleaks` job is named `Gitleaks Secret Detection`), otherwise its `jobs.<id>`. Sync the ruleset whenever those rename.
 
 #### release-please PRs always need admin-bypass
 
@@ -207,8 +210,8 @@ If a rule fires unexpectedly — e.g. a `.github/workflows/*.yml` job was rename
 
 - [ ] Local `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo build --workspace --all-targets`, `cargo test --workspace` pass on whatever you're authoring on
 - [ ] Commit messages conform to conventional-commits (`commitlint` will reject non-conforming ones)
-- [ ] `rust-ci` green if it ran (or didn't run because no Rust paths matched)
-- [ ] `check-drift` green if it ran (or didn't run because no schema paths matched)
+- [ ] `rust-ci` and `check-drift` green (both run on every PR)
+- [ ] `Gitleaks Secret Detection`, `consumer-gate` and `provisioning-env-e2e-linux` green (also required on every PR)
 - [ ] No open PR is doing the same work
 
 ## Releasing

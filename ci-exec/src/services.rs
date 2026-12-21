@@ -6,7 +6,8 @@
 //! **Why this exists.** `ci_node/` provisioned sibling repos and registry
 //! tools; it provisioned no DATABASE. qontinui-web's manifest header records
 //! the consequence precisely — its `backend-ci.yml` `test` job needs a
-//! `pgvector/pgvector:pg16` container and a `redis:7-alpine` container, so
+//! `pgvector/pgvector:pg16` container and a Redis-protocol container (then
+//! `redis:7-alpine`; this registry's `redis` entry now resolves to Valkey), so
 //! "the backend unit suite is NOT gated here; the Actions lane remains its only
 //! gate". That is the largest single block of gate coverage this lane cannot
 //! reach, and it is unreachable for a structural reason rather than a
@@ -64,7 +65,9 @@
 //!   bootstrap's socket-only temp server does NOT satisfy, followed by one real
 //!   `psql -c 'SELECT 1'` before the gate is declared open. "Ready" therefore
 //!   means a query was answered, not that a port was open.
-//! * Redis — `redis-cli ping` must answer `PONG`.
+//! * Redis — the `redis` entry runs Valkey (`valkey/valkey`), the
+//!   Redis-protocol server the canonical stack pins; `redis-cli ping` (which
+//!   the Valkey image ships) must answer `PONG`.
 //!
 //! The wait is bounded ([`READINESS_TIMEOUT`]) and a timeout FAILS the dispatch
 //! with the last probe output and the container's own log tail. It never
@@ -309,10 +312,20 @@ static KNOWN_SERVICES: &[ServiceSpec] = &[
         memory_limit: "2g",
         cpu_limit: "2",
     },
+    // The Redis-protocol service is Valkey (BSD-3), the server the canonical
+    // stack pins (`valkey/valkey:<tag>@sha256:<digest>` in qontinui-stack's
+    // `docker-compose.yml`). The name and kind stay `redis`, so a manifest's
+    // declaration, the `redis-cli ping` readiness probe and the `redis://`
+    // exports are unchanged; a manifest that declares `redis` gives a Valkey
+    // tag or digest. The probe works because the image ships `redis-cli` as a
+    // compatibility link: in `valkey/valkey:9.2.1-alpine@sha256:89a978da…`
+    // (checked 2026-12-19) `/usr/local/bin/redis-cli -> valkey-cli`. That link
+    // is an install-time choice upstream may drop, so a later Valkey pin is
+    // re-checked the same way, or the probe moves to `valkey-cli`.
     ServiceSpec {
         name: "redis",
         kind: ServiceKind::Redis,
-        image_repo: "redis",
+        image_repo: "valkey/valkey",
         container_port: 6379,
         memory_limit: "512m",
         cpu_limit: "1",
@@ -1514,6 +1527,25 @@ mod tests {
         );
     }
 
+    /// The `redis` entry runs Valkey (the BSD-3 Redis-protocol server the
+    /// canonical stack pins), never the `redis` image repository. A manifest
+    /// still declares `redis`; only the repository it resolves to moved.
+    #[test]
+    fn redis_entry_resolves_to_valkey() {
+        let spec = lookup("redis").unwrap();
+        assert_eq!(spec.kind, ServiceKind::Redis);
+        assert_eq!(
+            image_ref(spec, &declared("redis", "9.2.1-alpine")),
+            "valkey/valkey:9.2.1-alpine"
+        );
+        let mut pinned = declared("redis", "9.2.1-alpine");
+        pinned.digest = Some(format!("sha256:{}", "b".repeat(64)));
+        assert_eq!(
+            image_ref(spec, &pinned),
+            format!("valkey/valkey@sha256:{}", "b".repeat(64))
+        );
+    }
+
     /// Container names are dispatch-scoped exactly the way the worktree
     /// directory is, so one dispatch can never name (and therefore never
     /// remove) another's container.
@@ -1743,7 +1775,7 @@ mod tests {
             .provision_with(
                 &[
                     declared("postgres-pgvector", "pg16"),
-                    declared("redis", "7-alpine"),
+                    declared("redis", "9.2.1-alpine"),
                 ],
                 &["qontinui-no-such-container-runtime"],
                 Duration::from_millis(10),
@@ -1938,7 +1970,7 @@ mod tests {
         let mut lines = Vec::new();
         let err = stack
             .provision_with(
-                &[declared("redis", "7-alpine")],
+                &[declared("redis", "9.2.1-alpine")],
                 &["docker"],
                 Duration::from_secs(5),
                 &mut |l| lines.push(l),
@@ -2318,7 +2350,7 @@ mod tests {
         let exports = stack
             .provision_with(
                 &[
-                    declared("redis", "7-alpine"),
+                    declared("redis", "9.2.1-alpine"),
                     declared("postgres-pgvector", "pg16"),
                 ],
                 CONTAINER_RUNTIMES,
@@ -2446,7 +2478,7 @@ mod tests {
         let err = stack
             .provision_with(
                 &[
-                    declared("redis", "7-alpine"),
+                    declared("redis", "9.2.1-alpine"),
                     declared("postgres", "16-qontinui-does-not-exist"),
                 ],
                 CONTAINER_RUNTIMES,

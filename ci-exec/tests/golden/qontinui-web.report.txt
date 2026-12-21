@@ -1265,7 +1265,7 @@ NOT CONSIDERED — not on pull_request or a push to main (2 workflow(s)):
   e2e-playwright-stack.yml (jobs: playwright) — its other triggers ["workflow_call"] are not gates
 
 WHAT `qontinui-ci import` WOULD NOT CARRY OVER FROM THESE WORKFLOWS:
-UNTRANSLATED (185) — not represented in the manifest — each must be handled by hand:
+UNTRANSLATED (192) — not represented in the manifest — each must be handled by hand:
   - e2e-playwright-stack.yml: trigger `workflow_call` is not carried — a manifest job runs for pull
       requests, merge candidates and pushes, or on its schedule
   - alembic-graph-check.yml › alembic-heads › step "Count heads": run script not imported — uses a
@@ -1285,6 +1285,9 @@ UNTRANSLATED (185) — not represented in the manifest — each must be handled 
       installs poetry: declare [[tools]] name = "poetry" with a pinned version instead)
   - backend-ci.yml › test: matrix shard = ["1", "2", "3", "4", "5", "6"] not expanded — the job is
       imported once; steps that read matrix.* are untranslated
+  - backend-ci.yml › test › service redis: image redis:7-alpine is Redis, but the registry's redis
+      entry runs valkey/valkey — a Redis tag or digest names no Valkey image; move the workflow to
+      valkey/valkey:<tag>[@<digest>] and re-import
   - backend-ci.yml › test › step "Record job start time": run script not imported — its
       `echo`/`printf` line runs a command substitution, which is more than output
   - backend-ci.yml › test › step "Free disk space": uses
@@ -1370,6 +1373,9 @@ UNTRANSLATED (185) — not represented in the manifest — each must be handled 
   - backend-ci.yml › shard-headroom › step "Measure Run Tests shard headroom": run script not
       imported — uses an output redirect
   - backend-ci.yml › shard-headroom: no step could be translated — the job is not imported
+  - backend-coverage-producer.yml › produce › service redis: image redis:7-alpine is Redis, but the
+      registry's redis entry runs valkey/valkey — a Redis tag or digest names no Valkey image; move
+      the workflow to valkey/valkey:<tag>[@<digest>] and re-import
   - backend-coverage-producer.yml › env: env PYTHON_VERSION is outside the manifest's env allowlist;
       not imported
   - backend-coverage-producer.yml › produce › step "Record job start time": run script not imported
@@ -1387,6 +1393,10 @@ UNTRANSLATED (185) — not represented in the manifest — each must be handled 
       instead)
   - backend-coverage-producer.yml › produce › step "Install postgresql-client": run script not
       imported — combines `||` with another shell operator
+  - backend-coverage-producer.yml › produce › step "Run tests with coverage": env REDIS_HOST is a
+      redis connection, but the job declares no redis service; not imported
+  - backend-coverage-producer.yml › produce › step "Run tests with coverage": env REDIS_PORT is a
+      redis connection, but the job declares no redis service; not imported
   - backend-coverage-producer.yml › produce › step "Warn if the job is approaching its budget": runs
       only `if: success()` — the manifest has no step conditions; not imported
   - backend-coverage-producer.yml › produce › step "Export per-test coverage to coord (best-effort)": runs
@@ -1531,12 +1541,19 @@ UNTRANSLATED (185) — not represented in the manifest — each must be handled 
       script not imported — uses the expression ${{ github.token }} — a manifest command is a
       literal, evaluated by no one
   - secret-scan.yml › gitleaks: no step could be translated — the job is not imported
+  - spec-ci.yml › spec-ci › service redis: image redis:7-alpine is Redis, but the registry's redis
+      entry runs valkey/valkey — a Redis tag or digest names no Valkey image; move the workflow to
+      valkey/valkey:<tag>[@<digest>] and re-import
   - spec-ci.yml › spec-ci: env NEXT_PUBLIC_API_URL is outside the manifest's env allowlist; not
       imported
   - spec-ci.yml › spec-ci: env BACKEND_URL is outside the manifest's env allowlist; not imported
   - spec-ci.yml › spec-ci: env QONTINUI_API_BASE_URL is outside the manifest's env allowlist; not
       imported
   - spec-ci.yml › spec-ci: env STORAGE_BACKEND is outside the manifest's env allowlist; not imported
+  - spec-ci.yml › spec-ci: env REDIS_HOST is a redis connection, but the job declares no redis
+      service; not imported
+  - spec-ci.yml › spec-ci: env REDIS_PORT is a redis connection, but the job declares no redis
+      service; not imported
   - spec-ci.yml › spec-ci: env COGNITO_USER_POOL_ID is outside the manifest's env allowlist; not
       imported
   - spec-ci.yml › spec-ci: env COGNITO_ISSUER is outside the manifest's env allowlist; not imported
@@ -1929,7 +1946,7 @@ TRANSLATED WITH A CHANGE (95) — represented, but not literally:
   - workflow-lint.yml › workflow-lint: runs-on ["self-hosted", "public-pool"] names no OS; imported
       as os = any
 
-NO-OPS (139) — accounted for; nothing to declare:
+NO-OPS (132) — accounted for; nothing to declare:
   - alembic-graph-check.yml: concurrency — GitHub-side setting with no manifest counterpart
   - alembic-graph-check.yml: permissions — GitHub-side setting with no manifest counterpart
   - alembic-graph-check.yml: trigger workflow_dispatch — `qontinui-ci run --job <name>` is the
@@ -2008,8 +2025,6 @@ NO-OPS (139) — accounted for; nothing to declare:
       toolchains = ["python"] to require the host's canonical one)
   - backend-ci.yml › test › service postgres: env, options, ports — the executor owns credentials
       (generated per dispatch), the host port and the readiness probe
-  - backend-ci.yml › test › service redis: options, ports — the executor owns credentials (generated
-      per dispatch), the host port and the readiness probe
   - backend-ci.yml › test › step "actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09": actions/checkout
       — the executor checks out the dispatched commit itself
   - backend-ci.yml › test › step "Set up Python": setup-python ${{ env.PYTHON_VERSION }} — the tool
@@ -2039,8 +2054,6 @@ NO-OPS (139) — accounted for; nothing to declare:
       — the executor checks out the dispatched commit itself
   - backend-coverage-producer.yml › produce › service postgres: env, options, ports — the executor
       owns credentials (generated per dispatch), the host port and the readiness probe
-  - backend-coverage-producer.yml › produce › service redis: options, ports — the executor owns
-      credentials (generated per dispatch), the host port and the readiness probe
   - backend-coverage-producer.yml › produce › step "actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09": actions/checkout
       — the executor checks out the dispatched commit itself
   - backend-coverage-producer.yml › produce › step "Set up Python": setup-python ${{
@@ -2052,10 +2065,6 @@ NO-OPS (139) — accounted for; nothing to declare:
   - backend-coverage-producer.yml › produce › step "Run tests with coverage": env DATABASE_URL:
       exported by the executor from the job's postgres service (credentials are generated per
       dispatch)
-  - backend-coverage-producer.yml › produce › step "Run tests with coverage": env REDIS_HOST:
-      exported by the executor from the job's redis service (credentials are generated per dispatch)
-  - backend-coverage-producer.yml › produce › step "Run tests with coverage": env REDIS_PORT:
-      exported by the executor from the job's redis service (credentials are generated per dispatch)
   - coord-column-drop-guard.yml › coord-column-drop-guard › step "Checkout": actions/checkout — the
       executor checks out the dispatched commit itself
   - dev-credentials-drift.yml › drift-check › step "actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09": actions/checkout
@@ -2142,14 +2151,8 @@ NO-OPS (139) — accounted for; nothing to declare:
       — the executor checks out the dispatched commit itself
   - spec-ci.yml › spec-ci › service postgres: env, options, ports — the executor owns credentials
       (generated per dispatch), the host port and the readiness probe
-  - spec-ci.yml › spec-ci › service redis: options, ports — the executor owns credentials (generated
-      per dispatch), the host port and the readiness probe
   - spec-ci.yml › spec-ci: env DATABASE_URL: exported by the executor from the job's postgres
       service (credentials are generated per dispatch)
-  - spec-ci.yml › spec-ci: env REDIS_HOST: exported by the executor from the job's redis service
-      (credentials are generated per dispatch)
-  - spec-ci.yml › spec-ci: env REDIS_PORT: exported by the executor from the job's redis service
-      (credentials are generated per dispatch)
   - spec-ci.yml › spec-ci › step "Checkout qontinui-web": actions/checkout — the executor checks out
       the dispatched commit itself
   - spec-ci.yml › spec-ci › step "Set up Python": setup-python 3.12 — the tool registry provisions
@@ -2184,5 +2187,5 @@ NO-OPS (139) — accounted for; nothing to declare:
   - web-boundary-lint.yml › web-boundary-lint › step "actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09": actions/checkout
       — the executor checks out the dispatched commit itself
 
-summary: 0 covered, 0 needs-review, 0 name-only, 18 partial, 21 uncovered of 39 job(s); 185 untranslated construct(s) — the Phase 9 precondition is NOT MET
+summary: 0 covered, 0 needs-review, 0 name-only, 18 partial, 21 uncovered of 39 job(s); 192 untranslated construct(s) — the Phase 9 precondition is NOT MET
 COVERED is necessary, not sufficient: the Phase 9 flip additionally requires one week of shadow agreement >= 97% with zero false greens.

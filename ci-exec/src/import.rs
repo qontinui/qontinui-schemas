@@ -704,14 +704,34 @@ fn map_service(
     let (name, kind) = match repo {
         "postgres" => ("postgres", "postgres"),
         "pgvector/pgvector" => ("postgres-pgvector", "postgres"),
-        "redis" => ("redis", "redis"),
+        // The registry's `redis` entry runs Valkey (`valkey/valkey`), so a
+        // workflow on Valkey maps onto it with its tag and digest verbatim.
+        "valkey/valkey" => ("redis", "redis"),
+        // A Redis image is refused rather than mapped: its tag and digest name
+        // a Redis release, and carried onto `valkey/valkey` a digest names a
+        // manifest in the wrong repository and a Redis-only tag (`7.4-alpine`)
+        // names no image at all. The importer has no Valkey pin of its own to
+        // substitute, so the honest output is the refusal and its reason.
+        "redis" => {
+            ctx.push(
+                ItemKind::Untranslated,
+                &sloc,
+                format!(
+                    "image {image} is Redis, but the registry's redis entry runs valkey/valkey \
+                     — a Redis tag or digest names no Valkey image; move the workflow to \
+                     valkey/valkey:<tag>[@<digest>] and re-import"
+                ),
+            );
+            return None;
+        }
         other => {
             ctx.push(
                 ItemKind::Untranslated,
                 &sloc,
                 format!(
                     "image {other} is not in the closed service registry (known: postgres, \
-                     postgres-pgvector, redis) — refused; a manifest cannot name an image"
+                     pgvector/pgvector, valkey/valkey) — refused; a manifest cannot name an \
+                     image"
                 ),
             );
             return None;
@@ -3443,13 +3463,26 @@ pub fn coverage_report(
                     let mut kinds = Vec::new();
                     let mut wf_svcs: Vec<(String, String, Option<String>)> = Vec::new();
                     for svc in &job.services {
+                        let before = scratch.items.len();
                         match map_service(svc, "", &mut kinds, &mut scratch) {
                             Some(t) => wf_svcs.push(t),
-                            None => caveats.push(format!(
-                                "uses service {} ({}), which the manifest cannot declare",
-                                svc.key,
-                                svc.image.as_deref().unwrap_or("no image")
-                            )),
+                            None => {
+                                // Carry map_service's own reason: "cannot declare" alone
+                                // misleads for a Redis image, which the manifest CAN
+                                // declare as `redis` under a Valkey tag.
+                                let why = scratch
+                                    .items
+                                    .get(before..)
+                                    .and_then(|new| new.last())
+                                    .map(|i| format!(": {}", i.detail))
+                                    .unwrap_or_default();
+                                caveats.push(format!(
+                                    "uses service {} ({}), which the manifest cannot declare \
+                                     as written{why}",
+                                    svc.key,
+                                    svc.image.as_deref().unwrap_or("no image")
+                                ));
+                            }
                         }
                     }
                     let m_svcs: Vec<(String, String, Option<String>)> = mj
@@ -3768,6 +3801,52 @@ mod tests {
         assert!(!diagnostic_condition("always()"));
         assert!(!diagnostic_condition("${{ !cancelled() }}"));
         assert!(!diagnostic_condition("success() || failure()"));
+    }
+
+    type Mapped = Option<(String, String, Option<String>)>;
+
+    fn map_one(image: &str) -> (Mapped, Vec<String>) {
+        let svc = gha::Service {
+            key: "cache".to_string(),
+            image: Some(image.to_string()),
+            other_keys: Vec::new(),
+        };
+        let mut ctx = Ctx {
+            items: Vec::new(),
+            tools: Vec::new(),
+            siblings: Vec::new(),
+        };
+        let mut kinds = Vec::new();
+        let mapped = map_service(&svc, "wf.yml › j", &mut kinds, &mut ctx);
+        let notes = ctx.items.iter().map(|i| i.detail.clone()).collect();
+        (mapped, notes)
+    }
+
+    /// The `redis` registry entry runs Valkey, so a Valkey image maps onto it
+    /// verbatim and a Redis image is refused with the reason, never carried
+    /// onto `valkey/valkey` under a tag or digest that names a Redis release.
+    #[test]
+    fn redis_entry_imports_valkey_and_refuses_redis() {
+        let digest = format!("sha256:{}", "c".repeat(64));
+        assert_eq!(
+            map_one("valkey/valkey:9.2.1-alpine").0,
+            Some(("redis".into(), "9.2.1-alpine".into(), None))
+        );
+        assert_eq!(
+            map_one(&format!("docker.io/valkey/valkey:9.2.1-alpine@{digest}")).0,
+            Some(("redis".into(), "9.2.1-alpine".into(), Some(digest.clone())))
+        );
+        for redis in ["redis:7-alpine", &format!("redis:7.4.11-alpine@{digest}")] {
+            let (mapped, notes) = map_one(redis);
+            assert_eq!(mapped, None, "{redis}");
+            assert!(
+                // The Redis arm's own text: the generic not-in-registry
+                // message also names valkey/valkey, so that alone would not
+                // tell the two arms apart.
+                notes.iter().any(|n| n.contains("is Redis, but")),
+                "{redis}: {notes:?}"
+            );
+        }
     }
 
     #[test]
@@ -4878,6 +4957,33 @@ jobs:
         )
         .unwrap();
         assert!(has_caveat(&r, "j", "runs with CI=false"), "{:#?}", r.jobs);
+    }
+
+    /// The shadow comparison's caveat for a service the manifest cannot carry
+    /// keeps map_service's reason: a Redis image is declarable as `redis`
+    /// under a Valkey tag, so a bare "cannot declare" would point the reader
+    /// at the wrong fix.
+    #[test]
+    fn shadow_caveat_keeps_the_redis_refusal_reason() {
+        let wf = "on: pull_request\njobs:\n  j:\n    runs-on: ubuntu-latest\n    services:\n      cache:\n        image: redis:7-alpine\n    steps:\n      - run: pytest\n";
+        let manifest_text = "version = 2\n[[jobs]]\nname = \"ci\"\n[[jobs.services]]\nname = \"redis\"\nversion = \"9.2.1-alpine\"\n[[jobs.steps]]\nname = \"m\"\ncommand = [\"pytest\"]\n";
+        let m = manifest::parse_and_validate(manifest_text).unwrap();
+        let r = coverage_report(
+            "ci.toml",
+            &m,
+            &[WorkflowSource {
+                label: "w.yml".into(),
+                text: wf.to_string(),
+            }],
+            "main",
+        )
+        .unwrap();
+        assert!(
+            has_caveat(&r, "j", "uses service cache (redis:7-alpine)"),
+            "{:#?}",
+            r.jobs
+        );
+        assert!(has_caveat(&r, "j", "is Redis, but"), "{:#?}", r.jobs);
     }
 
     /// Round 7 of the Phase 8 review: every probe from the reviewer's

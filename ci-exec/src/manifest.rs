@@ -1555,7 +1555,7 @@ pub(crate) fn validate_image_tag(tag: &str) -> Result<(), String> {
         return Err(format!("version {tag:?} may only contain [A-Za-z0-9._-]"));
     }
     // A tag that carries no digit is a moving alias, not a version:
-    // `latest`, `stable`, `alpine`, `bookworm`. `pg16` and `7-alpine` are
+    // `latest`, `stable`, `alpine`, `bookworm`. `pg16` and `9.2.1-alpine` are
     // versions. The named list below is redundant with that rule and kept
     // anyway, because the error it produces is the one an author needs.
     const FLOATING: &[&str] = &[
@@ -1567,7 +1567,7 @@ pub(crate) fn validate_image_tag(tag: &str) -> Result<(), String> {
     {
         return Err(format!(
             "version {tag:?} is a floating tag, not a pinned image version — pin one that names \
-             a version (e.g. \"pg16\", \"7-alpine\"). An unpinned image makes two dispatches of \
+             a version (e.g. \"pg16\", \"9.2.1-alpine\"). An unpinned image makes two dispatches of \
              the same commit incomparable, and for a true pin add digest = \"sha256:…\" (a tag \
              is a mutable pointer; a digest is not)"
         ));
@@ -2225,7 +2225,7 @@ required = true
                 .unwrap_err();
         assert!(err.contains("[[jobs.steps]]"), "got: {err}");
         let err = parse_and_validate(&format!(
-            "{V2}\n[[services]]\nname = \"redis\"\nversion = \"7-alpine\"\n"
+            "{V2}\n[[services]]\nname = \"redis\"\nversion = \"9.2.1-alpine\"\n"
         ))
         .unwrap_err();
         assert!(err.contains("[[jobs.services]]"), "got: {err}");
@@ -2268,7 +2268,7 @@ name = "test"
 command = ["cargo", "test"]
 [[jobs.services]]
 name = "redis"
-version = "7-alpine"
+version = "9.2.1-alpine"
 
 [[jobs]]
 name = "nightly"
@@ -2284,7 +2284,7 @@ command = ["cargo", "fmt", "--check"]
     #[test]
     fn v1_reads_as_one_job_named_ci() {
         let m = parse_and_validate(&format!(
-            "{VALID}\n[[services]]\nname = \"redis\"\nversion = \"7-alpine\"\n"
+            "{VALID}\n[[services]]\nname = \"redis\"\nversion = \"9.2.1-alpine\"\n"
         ))
         .expect("valid");
         assert_eq!(m.schema_version, 1);
@@ -3012,7 +3012,7 @@ version = "pg16"
 
 [[services]]
 name = "redis"
-version = "7-alpine"
+version = "9.2.1-alpine"
 
 [[steps]]
 name = "test"
@@ -3049,7 +3049,7 @@ command = ["pytest"]
             assert!(err.contains("floating tag"), "{bad}: got {err}");
         }
         // And the pinned ones the fleet actually uses are accepted.
-        for good in ["pg16", "7-alpine", "16.4", "16"] {
+        for good in ["pg16", "9.2.1-alpine", "16.4", "16"] {
             let text = format!(
                 "version = 1\n[[services]]\nname = \"postgres\"\nversion = {good:?}\n\
                  [[steps]]\nname = \"x\"\ncommand = [\"true\"]\n"
@@ -3126,7 +3126,7 @@ command = ["pytest"]
     #[test]
     fn duplicate_and_same_kind_services_rejected() {
         let err = parse_and_validate(
-            "version = 1\n[[services]]\nname = \"redis\"\nversion = \"7-alpine\"\n\
+            "version = 1\n[[services]]\nname = \"redis\"\nversion = \"9.2.1-alpine\"\n\
              [[services]]\nname = \"redis\"\nversion = \"7.2\"\n\
              [[steps]]\nname = \"x\"\ncommand = [\"true\"]\n",
         )
