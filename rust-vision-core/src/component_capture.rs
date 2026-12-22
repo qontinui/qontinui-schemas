@@ -330,13 +330,23 @@ pub struct ComponentCapture {
     /// Scrubbed props (values redacted the way `extractReactState` does).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub props: Option<serde_json::Value>,
-    /// Capture-side notes about checks the SDK could not perform.
+    /// Capture-side notes about facts the SDK could not read. Any entry keeps
+    /// `matches_isolated_render` from answering `Passed`.
     #[serde(
         default,
         deserialize_with = "null_as_default",
         skip_serializing_if = "Vec::is_empty"
     )]
     pub unknown_checks: Vec<String>,
+    /// Limits on how a fact that WAS read was read (the heuristic component
+    /// owner, the closed-shadow-root gap in prop redaction). Reported beside a
+    /// verdict, never deciding one.
+    #[serde(
+        default,
+        deserialize_with = "null_as_default",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub caveats: Vec<String>,
 }
 
 impl ComponentCapture {
