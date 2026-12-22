@@ -20,6 +20,7 @@ pub mod component_capture;
 pub mod contract;
 pub mod coverage;
 pub mod edge_timing;
+pub mod element_clip;
 pub mod element_media;
 pub mod element_snapshot;
 pub mod encode;
@@ -51,6 +52,7 @@ pub use coverage::SnapshotCoverage;
 pub use edge_timing::{
     edge_timing, EdgeTiming, EdgeTimingRow, EdgeTimingSample, MetricDistribution,
 };
+pub use element_clip::{ElementClip, GridClip};
 pub use element_media::{
     src_digest_of, ElementMedia, MediaAlt, MediaDecoding, MediaFetchPriority, MediaKind,
     MediaLoadState, MediaLoading, MediaSize, ObjectFit,
