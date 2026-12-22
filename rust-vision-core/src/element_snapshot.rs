@@ -296,7 +296,9 @@ pub struct Element {
     /// ancestor without re-running the layout engine: it follows this chain,
     /// skipping every ancestor whose [`Self::clips_children`] is
     /// `Some(false)`, and compares the child against the first ancestor that
-    /// may clip (`Some(true)` or unmeasured `None`).
+    /// may clip (`Some(true)` or unmeasured `None`). An element that carries
+    /// its own [`Self::clip`] is not checked through it, but another
+    /// element's walk still follows it from here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_id: Option<String>,
     /// Whether this element clips its descendants' painting to its own box.
@@ -309,6 +311,8 @@ pub struct Element {
     /// - `None`: unmeasured. `no_clipping` treats it as possibly clipping and
     ///   compares against it, which is how every snapshot from a producer
     ///   that does not send this field is read.
+    ///
+    /// Read only for a descendant that carries no [`Self::clip`] of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clips_children: Option<bool>,
     /// The clip this element is held to, resolved by the producer: the edges
@@ -752,8 +756,8 @@ impl Serialize for ElementRect {
     }
 }
 
-/// One [`ElementRect`] coordinate on the wire: a whole value up to 2^53 as an
-/// integer, anything else as a float.
+/// One [`ElementRect`] coordinate or [`ElementClip`] edge on the wire: a whole
+/// value up to 2^53 as an integer, anything else as a float.
 pub(crate) struct Px(pub(crate) f64);
 
 impl Serialize for Px {

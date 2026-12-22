@@ -20,7 +20,8 @@ use crate::element_snapshot::{round_px, Px};
 /// - The x axis and the y axis are resolved separately, so `left`/`right` and
 ///   `top`/`bottom` may come from different ancestors.
 /// - An ancestor that cuts content off (`overflow: hidden` or `clip`)
-///   contributes both edges of its axis, at its padding box.
+///   contributes both edges of its axis, at its padding box (moved by its
+///   `overflow-clip-margin` where that applies).
 /// - A scroll container (`auto` or `scroll`) contributes only the edge it
 ///   scrolls from, because content past the other one is reached by
 ///   scrolling: left/top, or right/bottom for right-to-left, reversed flex
@@ -29,7 +30,13 @@ use crate::element_snapshot::{round_px, Px};
 ///
 /// Reading refuses a non-finite edge, an edge outside the `i32` range,
 /// `right < left`, `bottom < top`, and any unknown key: every field is
-/// optional, so a misspelt edge would otherwise read as an open side.
+/// optional, so a misspelt edge would otherwise read as an open side. A
+/// refused clip makes the whole snapshot unreadable, so send a window that
+/// shows nothing as equal edges, never as crossed ones.
+///
+/// An edge sent as `null` reads as absent, an open side. JavaScript's
+/// `JSON.stringify` writes `NaN` and `Infinity` as `null`, so a producer must
+/// check its own arithmetic: a `NaN` edge arrives here as "not clipped".
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "ElementClipWire")]
 pub struct ElementClip {
@@ -41,12 +48,12 @@ pub struct ElementClip {
     pub right: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none", serialize_with = "ser_edge")]
     pub bottom: Option<f64>,
-    /// What clips the x axis, for a failure's detail only. Never changes an
-    /// outcome.
+    /// What clips the x axis, for a failure's detail only: it completes "the
+    /// left edge (N px) of …", so it names the box, not the edge. Never
+    /// changes an outcome.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub by_x: Option<String>,
-    /// What clips the y axis, for a failure's detail only. Never changes an
-    /// outcome.
+    /// What clips the y axis, as [`Self::by_x`] does the x axis.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub by_y: Option<String>,
 }
@@ -169,8 +176,23 @@ mod tests {
     }
 
     #[test]
+    fn a_null_edge_is_an_open_side() {
+        let clip = read(json!({"left": null, "right": 40, "by_x": null})).unwrap();
+        assert_eq!(clip, read(json!({"right": 40})).unwrap());
+        assert!(read(json!({"left": null})).unwrap().grid_edges().is_open());
+    }
+
+    #[test]
+    fn a_window_that_shows_nothing_is_equal_edges() {
+        let clip = read(json!({"left": 40, "right": 40})).unwrap();
+        assert_eq!((clip.left, clip.right), (Some(40.0), Some(40.0)));
+        assert!(read(json!({"left": 40, "right": 39})).is_err());
+    }
+
+    #[test]
     fn a_non_finite_edge_is_refused() {
-        // JSON cannot spell one, but another format can hand one over.
+        // JSON cannot spell one (JavaScript writes `null` for it, which is an
+        // open side), but another format can hand one over.
         for v in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             let de = MapDeserializer::<_, ValueError>::new([("top", SomeF64(v))].into_iter());
             let err = ElementClip::deserialize(de).unwrap_err().to_string();
