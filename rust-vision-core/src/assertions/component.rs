@@ -97,7 +97,9 @@ pub struct ComponentDiffReport {
     pub baseline: String,
     pub findings: Vec<ComponentFinding>,
     /// Checks that could not be performed (unreadable names, a missing parent
-    /// content box, …) plus the captures' own `unknownChecks`.
+    /// content box, …) plus the captures' own `unknownChecks`, and last their
+    /// `caveats` (prefixed `… capture caveat:`), which never decide the
+    /// outcome.
     pub unknown_checks: Vec<String>,
     pub viewport: ViewportComparison,
 }
@@ -398,6 +400,12 @@ fn diff(
     }
     for n in &in_situ.unknown_checks {
         undecided.push(format!("in-situ capture: {n}"));
+    }
+    // A caveat limits a fact that was read, so it is a note either way.
+    for (side, c) in [("baseline", base), ("in-situ", in_situ)] {
+        for n in &c.caveats {
+            notes.push(format!("{side} capture caveat: {n}"));
+        }
     }
     (findings, notes)
 }
@@ -2331,6 +2339,24 @@ mod tests {
         situ.unknown_checks = vec!["styles unreadable".into()];
         let r = run(capture(page(), parent_of(page())), situ);
         assert_input_missing(&r, "in-situ capture: styles unreadable");
+    }
+
+    #[test]
+    fn a_captures_caveats_are_reported_and_do_not_decide_the_outcome() {
+        let caveated = || {
+            let mut c = capture(page(), parent_of(page()));
+            c.caveats = vec!["owner resolved heuristically".into()];
+            c
+        };
+        let r = run(caveated(), caveated());
+        assert_eq!(r.outcome, AssertionOutcome::Passed, "{:?}", r.detail);
+        assert_eq!(
+            report(&r).unknown_checks,
+            [
+                "baseline capture caveat: owner resolved heuristically",
+                "in-situ capture caveat: owner resolved heuristically",
+            ]
+        );
     }
 
     #[test]

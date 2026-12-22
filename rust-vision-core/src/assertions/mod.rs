@@ -523,7 +523,8 @@ pub enum Assertion {
     ///   it extends past an ancestor whose overflow on that axis is
     ///   unreported, any ancestor that may clip on that axis has no rect, or
     ///   it has no bbox while such an ancestor exists;
-    /// - any check a capture lists in its own `unknownChecks`.
+    /// - any check a capture lists in its own `unknownChecks` (its `caveats`
+    ///   are reported and never decide the outcome).
     ///
     /// See `assertions/component.rs`.
     // Boxed `str`/slice fields, not `String`/`Vec`: they keep `Assertion`
