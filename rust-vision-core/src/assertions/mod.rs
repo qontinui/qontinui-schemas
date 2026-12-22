@@ -50,13 +50,13 @@
 //! See [`evaluate`] for the entrypoint and individual variant docs for
 //! what each one checks.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
 use crate::component_capture::{ComponentBaseline, ComponentCapture};
 use crate::element_snapshot::{
-    display_snapshot_id, intersection, region_contains, regions_overlap, ElementSnapshot, Rgb,
+    display_snapshot_id, intersection, regions_overlap, ElementSnapshot, Rgb,
 };
 use crate::frame::{Frame, Region};
 use crate::observation::{Observation, ObservationState, UnknownCode};
@@ -64,6 +64,7 @@ use crate::timeline::{ChangeTimeline, ExpectedStateOutcome, TimelineEvent, Timel
 
 pub use crate::analyzers::image::NaturalRegion;
 
+mod clipping;
 mod component;
 mod fold;
 mod image;
@@ -183,35 +184,43 @@ pub enum Assertion {
         #[serde(default)]
         tolerance_px: Option<u32>,
     },
-    /// No element extends past its nearest CLIPPING ancestor's box.
+    /// No element extends past the edges its ancestors clip it at.
     /// `region` scopes the check to the children whose box intersects it.
     ///
-    /// The ancestor compared against is found by walking the child's
-    /// `parent_id` chain: an ancestor the producer measured as NOT clipping
-    /// (`clips_children: Some(false)`, i.e. `overflow: visible`) is skipped,
-    /// because content may legitimately overhang it; the first ancestor that
-    /// is not skipped — `Some(true)`, or `None` (unmeasured, so it may clip) —
-    /// is the one compared, provided it is registered and has a bbox. If that
-    /// first non-skipped ancestor is unregistered or bbox-less, or the chain
-    /// ends or cycles before reaching one, nothing is compared for that
-    /// child, and a chain that comes back to the child itself (a `parent_id`
-    /// cycle) compares nothing rather than the child with itself. When a
-    /// snapshot's producer measures no `clips_children`, every child is
-    /// compared with its direct parent, as before this field existed, with
-    /// two exceptions. Ids are now resolved first-wins, as
-    /// [`ElementSnapshot::get`] resolves them, so a snapshot repeating an id
-    /// resolves it to the first such element even when that one has no bbox
-    /// (earlier, the last positioned one won, so such a snapshot can go from
-    /// failed to unknown). And a child naming itself as its parent is no
-    /// longer compared with itself (earlier a vacuous pass, now unknown).
+    /// An element that carries a measured `clip`
+    /// ([`crate::ElementClip`]) is compared with the edges it holds, each
+    /// snapped to the nearest pixel; an absent edge is an open side, and a
+    /// clip with no edge means nothing clips the element, so it is not
+    /// compared. Its `parent_id` is not read.
     ///
-    /// A pass needs at least one child that was actually compared: in scope,
-    /// with a bbox, and with a `parent_id` chain reaching such an ancestor
-    /// with a bbox. A check that compared none is `unknown{input_missing}`,
-    /// never a vacuous pass: a snapshot in which no element carries a
-    /// `parent_id`, every chain ends unresolved, unpositioned or with no
-    /// clipping ancestor, every parented child unpositioned, or a `region`
-    /// that holds no parented child.
+    /// Without a `clip`, an element is compared with its nearest CLIPPING
+    /// ancestor's whole box, found by walking the child's `parent_id` chain: an
+    /// ancestor the producer measured as NOT clipping (`clips_children:
+    /// Some(false)`, i.e. `overflow: visible`) is skipped, because content may
+    /// legitimately overhang it; the first ancestor that is not skipped —
+    /// `Some(true)`, or `None` (unmeasured, so it may clip) — is the one
+    /// compared, provided it is registered and has a bbox. If that first
+    /// non-skipped ancestor is unregistered or bbox-less, or the chain ends or
+    /// cycles before reaching one, nothing is compared for that child, and a
+    /// chain that comes back to the child itself (a `parent_id` cycle) compares
+    /// nothing rather than the child with itself. When a snapshot's producer
+    /// measures no `clips_children`, every child is compared with its direct
+    /// parent, as before this field existed, with two exceptions. Ids are now
+    /// resolved first-wins, as [`ElementSnapshot::get`] resolves them, so a
+    /// snapshot repeating an id resolves it to the first such element even when
+    /// that one has no bbox (earlier, the last positioned one won, so such a
+    /// snapshot can go from failed to unknown). And a child naming itself as its
+    /// parent is no longer compared with itself (earlier a vacuous pass, now
+    /// unknown).
+    ///
+    /// A pass needs at least one element that was actually compared: in
+    /// scope, with a bbox, and with either a `clip` holding an edge or a
+    /// `parent_id` chain reaching such an ancestor with a bbox. A check that
+    /// compared none is `unknown{input_missing}`, never a vacuous pass: a
+    /// snapshot in which no element carries a `clip` or a `parent_id`, every
+    /// clip empty, every chain ending unresolved, unpositioned or with no
+    /// clipping ancestor, every such child unpositioned, or a `region` that
+    /// holds none of them.
     NoClipping {
         #[serde(default)]
         region: Option<Region>,
@@ -1170,7 +1179,7 @@ pub fn evaluate(assertion: &Assertion, ctx: &EvalContext<'_>) -> AssertionResult
             baseline,
             tolerance_px,
         } => eval_layout_shift(baseline, tolerance_px, ctx),
-        Assertion::NoClipping { region } => eval_no_clipping(region, ctx),
+        Assertion::NoClipping { region } => clipping::eval_no_clipping(region, ctx),
         Assertion::AnimationSettled { region } => eval_animation_settled(region, ctx),
         Assertion::SettledWithin { ms } => eval_settled_within(ms, ctx),
         Assertion::StateEnteredWithin { state, ms } => eval_state_entered_within(state, ms, ctx),
@@ -2247,131 +2256,6 @@ fn eval_layout_shift(
         )
     } else {
         AssertionResult::pass(assertion)
-    }
-}
-
-fn eval_no_clipping(scope: Option<Region>, ctx: &EvalContext<'_>) -> AssertionResult {
-    let assertion = Assertion::NoClipping { region: scope };
-    let snap = match require_snapshot(ctx, &assertion) {
-        Ok(s) => s,
-        Err(r) => return r,
-    };
-    // The parent is read from `parent_id`, so a snapshot that carries none
-    // has no hierarchy to check. "No child extends past its parent" over no
-    // children at all is a vacuous pass, and it was how every page from a
-    // producer that emits no `parent_id` cleared this assertion.
-    if !snap.elements.iter().any(|el| el.parent_id.is_some()) {
-        return AssertionResult::unknown(
-            assertion,
-            UnknownCode::InputMissing,
-            "no element in the snapshot carries a `parent_id`, so there is no parent to clip \
-             against and nothing was checked. The producer must send each element's \
-             `parent_id` for no_clipping to answer",
-        );
-    }
-    // Index the elements by id for the ancestor walk. The first element with
-    // an id wins, as in [`ElementSnapshot::get`].
-    let mut by_id: HashMap<&str, &crate::element_snapshot::Element> =
-        HashMap::with_capacity(snap.elements.len());
-    for el in &snap.elements {
-        by_id.entry(el.id.as_str()).or_insert(el);
-    }
-    // (child, compared ancestor, whether that ancestor is the direct parent)
-    let mut offender: Option<(String, String, bool)> = None;
-    // Pairs actually compared. A chain whose first non-skipped ancestor is
-    // unregistered or bbox-less, a chain with no clipping ancestor at all, a
-    // bbox-less child, or a region holding no child compares nothing — and
-    // nothing compared is unknown, not a pass.
-    let mut compared = 0usize;
-    for el in &snap.elements {
-        // A bbox-less child has no geometry to clip — skip it.
-        let Some(el_bbox) = el.region() else { continue };
-        let Some(parent_id) = &el.parent_id else {
-            continue;
-        };
-        let Some((ancestor_id, ancestor_bbox)) =
-            nearest_clipping_ancestor(el.id.as_str(), parent_id, &by_id)
-        else {
-            continue;
-        };
-        if let Some(r) = scope {
-            if !regions_overlap(r, el_bbox) {
-                continue;
-            }
-        }
-        compared += 1;
-        if !region_contains(ancestor_bbox, el_bbox) {
-            offender = Some((
-                el.id.clone(),
-                ancestor_id.to_string(),
-                ancestor_id == parent_id.as_str(),
-            ));
-            break;
-        }
-    }
-    if let Some((child, ancestor, is_parent)) = offender {
-        let detail = if is_parent {
-            format!("element '{child}' extends past its parent '{ancestor}'")
-        } else {
-            format!(
-                "element '{child}' extends past its clipping ancestor '{ancestor}' (the \
-                 ancestors between them do not clip: `clips_children: false`)"
-            )
-        };
-        AssertionResult::fail(assertion, detail)
-    } else if compared == 0 {
-        AssertionResult::unknown(
-            assertion,
-            UnknownCode::InputMissing,
-            format!(
-                "no child/ancestor pair was compared: no element{} has a bbox and a `parent_id` \
-                 chain reaching a registered, possibly clipping ancestor (one not marked \
-                 `clips_children: false`) with a bbox, so nothing was checked",
-                if scope.is_some() {
-                    " in the region"
-                } else {
-                    ""
-                }
-            ),
-        )
-    } else {
-        AssertionResult::pass(assertion)
-    }
-}
-
-/// The ancestor [`Assertion::NoClipping`] compares a child against, starting
-/// the walk at the child's `parent_id`: ancestors measured as NOT clipping
-/// (`clips_children: Some(false)`) are skipped, and the first one that is not
-/// (`Some(true)`, or `None` = unmeasured, which may clip) is the answer —
-/// when it is registered and has a bbox. When that first non-skipped ancestor
-/// is unregistered or bbox-less, or the chain ends (or cycles) before one is
-/// found, nothing is compared for this child: `None`.
-///
-/// The visited set is seeded with the child's own id, so a cycle that leads
-/// back to the child yields `None` rather than the child as its own clipping
-/// ancestor (a self-comparison would always pass). Every step visits a
-/// distinct id, so the walk is bounded by the element count and any
-/// `parent_id` cycle terminates.
-fn nearest_clipping_ancestor<'a>(
-    child_id: &'a str,
-    parent_id: &'a str,
-    by_id: &HashMap<&'a str, &'a crate::element_snapshot::Element>,
-) -> Option<(&'a str, Region)> {
-    let mut visited: HashSet<&str> = HashSet::from([child_id]);
-    let mut current = parent_id;
-    loop {
-        if !visited.insert(current) {
-            // A `parent_id` cycle (possibly back to the child): no clipping
-            // ancestor was found.
-            return None;
-        }
-        let ancestor = by_id.get(current)?;
-        if ancestor.clips_children == Some(false) {
-            // Measured as not clipping (overflow: visible): look further up.
-            current = ancestor.parent_id.as_deref()?;
-            continue;
-        }
-        return ancestor.region().map(|r| (ancestor.id.as_str(), r));
     }
 }
 
@@ -4094,83 +3978,22 @@ mod tests {
         assert!(!res.passed);
     }
 
+    /// The measured clip decides through the public entry point, from wire
+    /// JSON: the row is past its list's box, on a side the clip leaves open.
     #[test]
-    fn no_clipping_detects_overflow() {
-        let mut parent = el("parent", 0, 0, 100, 100);
-        let mut child = el("child", 90, 0, 50, 50); // extends past parent
-        child.parent_id = Some("parent".into());
-        parent.children_ids = vec!["child".into()];
-        let snap = snap_of(vec![parent, child]);
+    fn evaluate_reads_a_measured_clip_off_the_wire() {
+        let snap: ElementSnapshot = serde_json::from_value(serde_json::json!({"elements": [
+            {"id": "list", "bbox": {"x": 0, "y": 0, "w": 200, "h": 100}},
+            {"id": "row", "bbox": {"x": 0, "y": 150, "w": 200, "h": 20},
+             "parent_id": "list", "clip": {"left": 0, "top": 0}},
+        ]}))
+        .unwrap();
         let ctx = EvalContext {
             snapshot: Some(&snap),
             ..Default::default()
         };
         let res = evaluate(&Assertion::NoClipping { region: None }, &ctx);
-        assert!(!res.passed);
-    }
-
-    #[test]
-    fn no_clipping_names_the_clipping_ancestor_it_compared() {
-        let mut card = el("card", 0, 0, 100, 100);
-        card.clips_children = Some(true);
-        let mut row = el("row", 10, 10, 20, 20);
-        row.parent_id = Some("card".into());
-        row.clips_children = Some(false);
-        let mut badge = el("badge", 90, 10, 50, 10); // past card, via row
-        badge.parent_id = Some("row".into());
-        let snap = snap_of(vec![card, row, badge]);
-        let ctx = EvalContext {
-            snapshot: Some(&snap),
-            ..Default::default()
-        };
-        let res = evaluate(&Assertion::NoClipping { region: None }, &ctx);
-        assert_eq!(res.outcome, AssertionOutcome::Failed, "{:?}", res.detail);
-        let detail = res.detail.unwrap_or_default();
-        assert!(
-            detail.contains("clipping ancestor 'card'"),
-            "the detail must name the ancestor actually compared: {detail}"
-        );
-    }
-
-    #[test]
-    fn no_clipping_cycle_back_to_the_child_compares_nothing() {
-        // a's chain: b (no bbox, overflow-visible, skipped) -> a itself. The
-        // child must never become its own clipping ancestor: a self-compare
-        // always passes.
-        let mut a = el("a", 0, 0, 10, 10);
-        a.parent_id = Some("b".into());
-        let b = Element {
-            id: "b".into(),
-            parent_id: Some("a".into()),
-            clips_children: Some(false),
-            ..Default::default()
-        };
-        let snap = snap_of(vec![a, b]);
-        let ctx = EvalContext {
-            snapshot: Some(&snap),
-            ..Default::default()
-        };
-        let res = evaluate(&Assertion::NoClipping { region: None }, &ctx);
-        assert_eq!(res.outcome, AssertionOutcome::Unknown, "{:?}", res.detail);
-    }
-
-    #[test]
-    fn no_clipping_ancestor_walk_terminates_on_a_parent_id_cycle() {
-        // Two overflow-visible elements naming each other as parent: the
-        // walk must stop, and with no clipping ancestor nothing is compared.
-        let mut a = el("a", 0, 0, 10, 10);
-        a.parent_id = Some("b".into());
-        a.clips_children = Some(false);
-        let mut b = el("b", 0, 0, 10, 10);
-        b.parent_id = Some("a".into());
-        b.clips_children = Some(false);
-        let snap = snap_of(vec![a, b]);
-        let ctx = EvalContext {
-            snapshot: Some(&snap),
-            ..Default::default()
-        };
-        let res = evaluate(&Assertion::NoClipping { region: None }, &ctx);
-        assert_eq!(res.outcome, AssertionOutcome::Unknown, "{:?}", res.detail);
+        assert_eq!(res.outcome, AssertionOutcome::Passed, "{:?}", res.detail);
     }
 
     #[test]

@@ -22,6 +22,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::element_clip::ElementClip;
 use crate::element_media::ElementMedia;
 use crate::frame::Region;
 
@@ -310,6 +311,19 @@ pub struct Element {
     ///   that does not send this field is read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clips_children: Option<bool>,
+    /// The clip this element is held to, resolved by the producer: the edges
+    /// past which its ancestors cut it off ([`ElementClip`]).
+    ///
+    /// - `None` (absent or `null`): not measured. `no_clipping` falls back to
+    ///   the [`Self::parent_id`] / [`Self::clips_children`] walk.
+    /// - A clip with no edge (`{}`): measured, and nothing clips the element.
+    ///   `no_clipping` does not compare it, and does not walk either.
+    /// - One to four edges: `no_clipping` compares the box with the edges
+    ///   present; an absent edge is an open side.
+    ///
+    /// An element that carries it needs no `parent_id` for `no_clipping`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clip: Option<ElementClip>,
     /// Children ids, when known.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub children_ids: Vec<String>,
@@ -740,7 +754,7 @@ impl Serialize for ElementRect {
 
 /// One [`ElementRect`] coordinate on the wire: a whole value up to 2^53 as an
 /// integer, anything else as a float.
-struct Px(f64);
+pub(crate) struct Px(pub(crate) f64);
 
 impl Serialize for Px {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -771,7 +785,7 @@ impl Serialize for Px {
 /// Bridge SDK's in-tab evaluator and this crate snap the same coordinate to
 /// the same pixel. `f64::round` sends a tie away from zero instead, which
 /// differs on a negative tie: `-10.5` rounds to `-11` there and to `-10` here.
-fn round_px(v: f64) -> f64 {
+pub(crate) fn round_px(v: f64) -> f64 {
     let floor = v.floor();
     // `v - floor` is exact wherever it can land on 0.5, so the tie test is too.
     if v - floor >= 0.5 {
