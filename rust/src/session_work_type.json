@@ -59,12 +59,12 @@
     },
     {
       "name": "crew_review",
-      "description": "A session coord started to review a crew task's result, when no live crew member other than its producer could take the review; spawned under the crew_review kind.",
+      "description": "A session coord started to review a crew task's result when no live crew member other than its producer could, or to read back delegated results whose delegator has ended; spawned under the crew_review kind.",
       "dispatch_settable": true
     },
     {
       "name": "crew_shepherd",
-      "description": "A crew's standing PR shepherd, watching the crew's own pull requests that have no live owner; spawned under the crew_shepherd kind.",
+      "description": "A crew's PR shepherd, started to act on the crew's own pull requests that have no live owner; it finishes once each is acted on and gated. Spawned under the crew_shepherd kind.",
       "dispatch_settable": true
     },
     {

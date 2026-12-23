@@ -746,9 +746,9 @@ mod tests {
     }
 
     /// Every crew spawn outlives the request that asked for it, so each crew
-    /// kind must sit under the standing-continuation class: a crew kind on
-    /// another path would skip that class's operator off-switch, and the count
-    /// above would not notice.
+    /// kind is seeded under the standing-continuation class. On another path it
+    /// would be shown under the wrong class and disagree with coord's
+    /// `classify_spawn_kind`, and the count above would not notice.
     #[test]
     fn every_crew_kind_is_a_standing_continuation() {
         let c = contract();

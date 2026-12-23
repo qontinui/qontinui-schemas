@@ -331,7 +331,7 @@ mod tests {
                 "operator_interactive",
                 "unknown",
             ],
-            "the D2 work-type set, in declaration order"
+            "the declared work-type set, in declaration order"
         );
         assert_eq!(
             c.initiators,
