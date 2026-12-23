@@ -37,3 +37,25 @@
 #
 # CLEAN-UP. Once the runner PR lands, the row reads STALE in the push run and
 # the daily pending-registration-audit workflow reds until the row is deleted.
+
+# The cli_session types (first landed by schemas#212 at 86710c89, dropped by
+# dc6c2d01 and again by 51659f12 while runner#2920 sat conflicted), restored:
+# runner#2920 was brought up to date with runner main on 2026-12-23. If it closes
+# without landing, drop these rows and the three types' generated bindings.
+[[pending]]
+type = "CapabilityState"
+runner_pr = "qontinui/qontinui-runner#2920"
+added = 2026-12-23
+schemas_pr = "qontinui/qontinui-schemas#395"
+
+[[pending]]
+type = "CliProfile"
+runner_pr = "qontinui/qontinui-runner#2920"
+added = 2026-12-23
+schemas_pr = "qontinui/qontinui-schemas#395"
+
+[[pending]]
+type = "SessionFailure"
+runner_pr = "qontinui/qontinui-runner#2920"
+added = 2026-12-23
+schemas_pr = "qontinui/qontinui-schemas#395"
