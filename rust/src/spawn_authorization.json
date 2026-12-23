@@ -64,6 +64,26 @@
       "agent_name": "operator_page_remediation",
       "spawn_path": "standing_continuation",
       "purpose": "Dispatch the steward that owns a paged condition to make one alert-bound pass (`/merge-train-steward` or `/dev-ops-steward` `--respond-to-alert <id> --once`) before the operator page names it."
+    },
+    {
+      "agent_name": "crew_task",
+      "spawn_path": "standing_continuation",
+      "purpose": "Run one task from a crew's board when no live member claims it."
+    },
+    {
+      "agent_name": "crew_review",
+      "spawn_path": "standing_continuation",
+      "purpose": "Review a crew task's result when no live member other than its producer can."
+    },
+    {
+      "agent_name": "crew_shepherd",
+      "spawn_path": "standing_continuation",
+      "purpose": "Watch a crew's own PRs that have no live owner until they land."
+    },
+    {
+      "agent_name": "crew_distill",
+      "spawn_path": "standing_continuation",
+      "purpose": "Move what a closing crew learned into the durable stores."
     }
   ],
   "class_seeds": [

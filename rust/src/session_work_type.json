@@ -1,6 +1,6 @@
 {
   "$comment": "CANONICAL. The one declaration of the session run-record vocabulary (work types, initiators, end reasons, end sources, bind origins) and the classifier version. See session_work_type.rs for why this is a data file and for the rules on editing it.",
-  "classifier_version": 1,
+  "classifier_version": 2,
   "work_types": [
     {
       "name": "post_merge",
@@ -50,6 +50,26 @@
     {
       "name": "operator_page_remediation",
       "description": "A spawn of the operator_page_remediation kind, dispatching the steward that owns a paged condition.",
+      "dispatch_settable": true
+    },
+    {
+      "name": "crew_task",
+      "description": "A session coord started to carry out one task from a crew's board (a crew is a team of sessions sharing a workspace); spawned under the crew_task kind.",
+      "dispatch_settable": true
+    },
+    {
+      "name": "crew_review",
+      "description": "A session coord started to review a crew task's result, when no live crew member other than its producer could take the review; spawned under the crew_review kind.",
+      "dispatch_settable": true
+    },
+    {
+      "name": "crew_shepherd",
+      "description": "A crew's standing PR shepherd, watching the crew's own pull requests that have no live owner; spawned under the crew_shepherd kind.",
+      "dispatch_settable": true
+    },
+    {
+      "name": "crew_distill",
+      "description": "The session that runs when a crew closes and moves what the crew learned into the durable stores; spawned under the crew_distill kind.",
       "dispatch_settable": true
     },
     {

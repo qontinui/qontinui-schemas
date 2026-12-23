@@ -300,8 +300,8 @@ mod tests {
     #[test]
     fn the_embedded_contract_parses_and_validates() {
         let c = contract();
-        assert_eq!(c.classifier_version, 1);
-        assert_eq!(classifier_version(), 1);
+        assert_eq!(c.classifier_version, 2);
+        assert_eq!(classifier_version(), 2);
         let names: Vec<&str> = c.work_types.iter().map(|w| w.name.as_str()).collect();
         assert_eq!(
             names,
@@ -316,6 +316,10 @@ mod tests {
                 "unit_dispatch",
                 "condition_autodispatch",
                 "operator_page_remediation",
+                "crew_task",
+                "crew_review",
+                "crew_shepherd",
+                "crew_distill",
                 "implement_plan",
                 "implement_phase",
                 "vet_imp",
@@ -576,7 +580,7 @@ mod tests {
         }
     }
 
-    /// The three work types D2 derives from a spawn KIND must name a kind
+    /// The work types derived from a spawn KIND must each name a kind
     /// spawn_authorization actually declares — a renamed kind would otherwise
     /// leave its runs classifiable to nothing.
     #[test]
@@ -585,6 +589,10 @@ mod tests {
         for wt in [
             "condition_autodispatch",
             "operator_page_remediation",
+            "crew_task",
+            "crew_review",
+            "crew_shepherd",
+            "crew_distill",
             "onboarding_audit",
         ] {
             assert!(is_work_type(wt), "`{wt}` must be a declared work type");
@@ -619,6 +627,10 @@ mod tests {
                 "unit_dispatch",
                 "condition_autodispatch",
                 "operator_page_remediation",
+                "crew_task",
+                "crew_review",
+                "crew_shepherd",
+                "crew_distill",
                 "implement_plan",
                 "implement_phase",
                 "vet_imp",
