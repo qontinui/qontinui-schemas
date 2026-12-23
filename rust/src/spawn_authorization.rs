@@ -655,7 +655,7 @@ mod tests {
     #[test]
     fn the_embedded_contract_parses_and_validates() {
         let c = contract();
-        assert_eq!(c.kind_seeds.len(), 10, "the ten coord spawn kinds");
+        assert_eq!(c.kind_seeds.len(), 14, "the fourteen coord spawn kinds");
         assert_eq!(c.spawn_paths.len(), 3);
         assert_eq!(c.dispositions, vec!["block", "degrade", "warn_proceed"]);
     }
@@ -745,6 +745,23 @@ mod tests {
         assert_eq!(k.spawn_path, "standing_continuation");
     }
 
+    /// Every crew spawn outlives the request that asked for it, so each crew
+    /// kind must sit under the standing-continuation class: a crew kind on
+    /// another path would skip that class's operator off-switch, and the count
+    /// above would not notice.
+    #[test]
+    fn every_crew_kind_is_a_standing_continuation() {
+        let c = contract();
+        for name in ["crew_task", "crew_review", "crew_shepherd", "crew_distill"] {
+            let k = c
+                .kind_seeds
+                .iter()
+                .find(|k| k.agent_name == name)
+                .unwrap_or_else(|| panic!("`{name}` is seeded"));
+            assert_eq!(k.spawn_path, "standing_continuation", "{name}");
+        }
+    }
+
     /// The stalled-train responder is its OWN kind, not a passenger on the
     /// class row.
     ///
@@ -779,7 +796,7 @@ mod tests {
     fn seeded_keys_are_well_formed() {
         let c = contract();
         let keys = c.seeded_keys();
-        assert_eq!(keys.len(), 10 + 2, "10 kinds + 2 seeded classes");
+        assert_eq!(keys.len(), 14 + 2, "14 kinds + 2 seeded classes");
         for (_, path) in &keys {
             assert!(c.spawn_paths.contains(path), "unknown path {path}");
         }
