@@ -2397,11 +2397,40 @@ fn the_mutation_pair_holds_at_higher_scale_factors() {
 
 /// The local registration check's shift search is bounded per tile: a
 /// CSS-background hero whose own text's ring is the whole textured image, at
-/// scale factor 4, is measured in bounded time (it took 13.8 s in a debug
-/// build when every differing pixel was read at each of its 9408 non-zero offsets).
+/// scale factor 4 (9408 non-zero offsets), costs a bounded multiple of the same
+/// hero at scale factor 2. The pixels and the offsets each grow fourfold, so a
+/// search that samples each tile grows about fourfold, and one that reads every
+/// differing pixel at each offset about sixteenfold (twelve or more for the
+/// whole check, whose other work grows fourfold). The two are compared with
+/// each other, not with a number of seconds, which a busy CI host missed. A
+/// growth over the bound is measured again, each scale keeping its least time;
+/// scale factor 2 is timed twice more first, so one slow reading of it cannot
+/// hide a slow search.
 #[test]
 fn the_local_shift_search_is_bounded_at_scale_factor_4() {
-    let (w, h, k) = (320u32, 180u32, 4u32);
+    let (small, large) = (textured_hero(2), textured_hero(4));
+    let timed = |c: &Case| {
+        let t = std::time::Instant::now();
+        let r = c.assert_aa();
+        let took = t.elapsed().as_secs_f64();
+        assert_ne!(r.outcome, AssertionOutcome::Passed, "{:?}", r.detail);
+        took
+    };
+    let mut at_2 = timed(&small).min(timed(&small));
+    let mut at_4 = f64::INFINITY;
+    for _ in 0..3 {
+        at_2 = at_2.min(timed(&small));
+        at_4 = at_4.min(timed(&large));
+        if at_4 < 8.0 * at_2 {
+            return;
+        }
+    }
+    panic!("scale factor 4 took {at_4:.2} s, scale factor 2 {at_2:.2} s: 8 times or more");
+}
+
+/// A CSS-background hero over a textured image, at scale factor `k`.
+fn textured_hero(k: u32) -> Case {
+    let (w, h) = (320u32, 180u32);
     let texture = |x: u32, y: u32| (((x / k) * 37 + (y / k) * 91) % 160 + 40) as u8;
     let b = image::RgbaImage::from_fn(w * k, h * k, |x, y| {
         let v = texture(x, y);
@@ -2428,19 +2457,14 @@ fn the_local_shift_search_is_bounded_at_scale_factor_4() {
         media: Some(ElementMedia::new(MediaKind::CssBackground)),
         ..Default::default()
     };
-    let c = Case {
+    Case {
         a,
         b,
         snap: ElementSnapshot {
             elements: vec![hero_div],
             ..Default::default()
         },
-    };
-    let t = std::time::Instant::now();
-    let r = c.assert_aa();
-    let took = t.elapsed();
-    assert_ne!(r.outcome, AssertionOutcome::Passed, "{:?}", r.detail);
-    assert!(took.as_secs_f64() < 12.0, "{took:?}: {:?}", r.detail);
+    }
 }
 
 /// A glyph too faint to move its pixels past `GLYPH_DIFF_MIN` is read on a
