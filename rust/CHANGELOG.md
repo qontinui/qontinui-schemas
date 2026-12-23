@@ -1,5 +1,17 @@
 # Changelog
 
+## [9.1.0](https://github.com/qontinui/qontinui-schemas/compare/rust-v9.0.0...rust-v9.1.0) (2026-12-23)
+
+
+### Features
+
+* add the four crew session work types and spawn kinds ([fbc0427](https://github.com/qontinui/qontinui-schemas/commit/fbc0427f865488e4bfdd524a7fa26b33f7451b8e))
+
+
+### Bug Fixes
+
+* say what the crew shepherd and review kinds really do ([f082a51](https://github.com/qontinui/qontinui-schemas/commit/f082a5124cbc4f6660548033d0e9537767c08ffd))
+
 ## [9.0.0](https://github.com/qontinui/qontinui-schemas/compare/rust-v8.0.0...rust-v9.0.0) (2026-12-14)
 
 
