@@ -1,5 +1,12 @@
 # Changelog
 
+## [6.1.0](https://github.com/qontinui/qontinui-schemas/compare/ts-v6.0.0...ts-v6.1.0) (2026-12-23)
+
+
+### Features
+
+* restore the cli_session generated bindings for runner[#2920](https://github.com/qontinui/qontinui-schemas/issues/2920) ([5653e85](https://github.com/qontinui/qontinui-schemas/commit/5653e8504e4b5efc13b6cd77ade8ea4a4cb16166))
+
 ## [6.0.0](https://github.com/qontinui/qontinui-schemas/compare/ts-v5.0.0...ts-v6.0.0) (2026-12-14)
 
 
