@@ -141,6 +141,22 @@
 #     a bare "MSI" (the Windows Installer format) or "monster" (an English word)
 #     naming the machine is missed on purpose — both machines' device ids are
 #     still fleet_device_uuid.
+#   * The `msi-*` CI-runner labels (`msi-ccfg-1`) are not hits: lowercase `msi`
+#     is the installer format, and an arm for the labels would need a role
+#     grammar that grows with every runner role.
+#   * A bare `Dell` is missed on purpose (a brand). The Dell machines are hits
+#     by their year-tagged names (`dell-2020`, `2020Dell`) and by `Dell` in a
+#     machine context (`Dell laptop|box|machine|host|device`). The cost: prose
+#     about a user's own `Dell laptop` is a hit too — reword it, or allow it
+#     with a reason.
+#   * `jspinak@<host>.local` (an mDNS SSH target) is not a hit: the exclude for
+#     author addresses drops any `jspinak@<dotted.domain>`, and the host inside
+#     that span goes with it.
+#   * `nomad` is not a hit: it is an English word and a product name, and the
+#     live roster does not report that device.
+#   * fleet_device_uuid lists the ids of machines that report a computer to
+#     coord, plus the MSI laptop. A device that reports none (the Dell
+#     machines, `nomad`) is not listed.
 #   * repo_layout's relative-sibling arm matches `../qontinui-<lowercase,
 #     digits, hyphens>`, so `../qontinui-web2` hits, but a sibling renamed
 #     outside that shape (`../Qontinui_Web`) does not; the env-var arm covers
@@ -201,6 +217,11 @@ lookalikes = [
   "\"../ui-bridge/dist\"",
   "content-label-c231d9da7ac125b6-0",
   "blob 3e7e4b04aa1",
+  "blob 4b426e2b77",
+  "blob bcf4751a11",
+  "a runaway process",
+  "unaware of it",
+  "a Dell XPS keyboard and a DELL U2720Q monitor",
   "/home/user/.config and /home/username/x and /Users/username/x",
   "Install to C:\\Program Files\\Qontinui",
   "%LOCALAPPDATA%\\Qontinui\\settings.json",
@@ -362,16 +383,19 @@ id = "fleet_host_name"
 plan_class_names = ["fleet_host_name"]
 # #71's FLEET_HOSTS (merytshost, spaceship, jspinak) with #71's case rule —
 # merytshost and jspinak in any case, spaceship only lower or ALL CAPS so the
-# English "Spaceship" is not a host — plus the MSI fleet laptop and the
-# `monster` box, but ONLY in a machine context (see KNOWN GAPS). Rust's `<=>` "spaceship operator" is
+# English "Spaceship" is not a host — plus `nilan` and `nawa` in any case (the
+# word guards keep "runaway" and "unaware" out), the Dell machines by their
+# year-tagged names (`dell-2020` the CI-runner label, `2020Dell` the hostname),
+# and the MSI fleet laptop, the `monster` box and a bare `Dell`, but those three
+# ONLY in a machine context (see KNOWN GAPS). Rust's `<=>` "spaceship operator" is
 # excluded by span, and so is the maintainer's PUBLIC identity — the
 # `github.com/jspinak/...` URL and a `jspinak@<dotted.domain>` author address
 # (a bare `jspinak@<host>` SSH target still hits; `jspinak@<host>.local` is a
 # KNOWN GAP) — which
 # legitimately appear in READMEs and package metadata.
-pattern = '(?:^|[^A-Za-z0-9])(?:[Mm][Ee][Rr][Yy][Tt][Ss][Hh][Oo][Ss][Tt]|[Jj][Ss][Pp][Ii][Nn][Aa][Kk]|spaceship|SPACESHIP|MSI[ -](?:laptop|box|machine|host|device)|monster[ -](?:box|machine|host|device))(?:[^A-Za-z0-9]|$)'
+pattern = '(?:^|[^A-Za-z0-9])(?:[Mm][Ee][Rr][Yy][Tt][Ss][Hh][Oo][Ss][Tt]|[Jj][Ss][Pp][Ii][Nn][Aa][Kk]|spaceship|SPACESHIP|[Nn][Ii][Ll][Aa][Nn]|[Nn][Aa][Ww][Aa]|[Dd][Ee][Ll][Ll]-20[0-9][0-9]|20[0-9][0-9][Dd][Ee][Ll][Ll]|(?:Dell|DELL|dell)[ -](?:laptop|box|machine|host|device)|MSI[ -](?:laptop|box|machine|host|device)|monster[ -](?:box|machine|host|device))(?:[^A-Za-z0-9]|$)'
 exclude = 'spaceship operator|SPACESHIP OPERATOR|github\.com/jspinak(?:/|$)|jspinak@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z][A-Za-z]+'
-literals = ["merytshost", "spaceship", "jspinak", "MSI laptop"]
+literals = ["merytshost", "spaceship", "jspinak", "nilan", "nawa", "dell-2020", "2020Dell", "MSI laptop"]
 examples = [
   "measured on merytshost 2026-09-02",
   "gh-runner-spaceship-wsl",
@@ -381,6 +405,13 @@ examples = [
   "Merytshost",
   "the spaceship operator <=> ran on spaceship",
   "ssh jspinak@merytshost",
+  "measured on nilan: 4.5 s",
+  "On nawa 2026-11-04",
+  "gh-runner-nawa-org-24",
+  "NILAN",
+  "dell-2020-win-ccfg",
+  "Measured on 2020Dell on 2026-10-18",
+  "run it on the Dell box",
 ]
 why = "Names a maintainer machine or user. Text that names one describes the fleet, not the product; a user reading it is told about machines they do not have."
 next_action_for_author = "Describe the machine by its role or capability (\"the device running the runner\", \"a Linux CI host\") or resolve it at run time (hostname, machine.json); keep dated measurements in dev notes, not in served text."
@@ -389,22 +420,26 @@ next_action_for_author = "Describe the machine by its role or capability (\"the 
 [[class]]
 id = "fleet_device_uuid"
 plan_class_names = ["fleet_device_uuid"]
-# The four fleet device ids, matched by their first group in either case AND
+# The fleet device ids, matched by their first group in either case AND
 # anchored on their second group or a word guard, so the full UUID, the 12-hex
 # compact form (`eb2155ed4152`) and the bare 8-hex prefix all hit, but a longer
 # hex run that merely starts with the prefix (`3e7e4b04aa1`) does not.
-pattern = '(?:^|[^A-Za-z0-9_])(?:[Ee][Bb]2155[Ee][Dd](?:-?4152|[^A-Za-z0-9_]|$)|[Cc]79[Aa]07[Dd]5(?:-?7[Ee]40|[^A-Za-z0-9_]|$)|84[Cc]02292(?:-?32[Cc][Bb]|[^A-Za-z0-9_]|$)|3[Ee]7[Ee]4[Bb]04(?:-?75[Dd][Ee]|[^A-Za-z0-9_]|$))'
+pattern = '(?:^|[^A-Za-z0-9_])(?:[Ee][Bb]2155[Ee][Dd](?:-?4152|[^A-Za-z0-9_]|$)|[Cc]79[Aa]07[Dd]5(?:-?7[Ee]40|[^A-Za-z0-9_]|$)|84[Cc]02292(?:-?32[Cc][Bb]|[^A-Za-z0-9_]|$)|3[Ee]7[Ee]4[Bb]04(?:-?75[Dd][Ee]|[^A-Za-z0-9_]|$)|[Bb][Cc][Ff]4751[Aa](?:-?[Cc][Dd]29|[^A-Za-z0-9_]|$)|4[Bb]426[Ee]2[Bb](?:-?[Cc][Cc]10|[^A-Za-z0-9_]|$))'
 literals = [
   "eb2155ed-4152-4a91-be82-5d4346f717fc", # merytshost
   "c79a07d5-7e40-49b4-87fa-554c749f9644", # spaceship
   "84c02292-32cb-4983-be85-d00f868b7003", # MSI
   "3e7e4b04-75de-4efb-b718-c8ce8fcf7b17", # monster
+  "bcf4751a-cd29-4036-9b1f-31fdf4e057ea", # nawa
+  "4b426e2b-cc10-4870-80a5-524aaac70719", # nilan
 ]
 examples = [
   "device_id = \"84c02292-32cb-4983-be85-d00f868b7003\"",
   "DEVICE EB2155ED-4152-4A91-BE82-5D4346F717FC",
-  "the fleet has four device ids (`eb2155ed4152`, `c79a07d57e40`)",
+  "fleet device ids (`eb2155ed4152`, `c79a07d57e40`)",
   "device:3e7e4b04",
+  "pinned to bcf4751a-cd29-4036-9b1f-31fdf4e057ea",
+  "device 4B426E2BCC10",
 ]
 why = "Names one of the maintainers' registered devices. A user's install has its own device id, so a literal one either addresses a device the user does not own or branches on a machine the product will never run on."
 next_action_for_author = "Read the current device from ~/.qontinui/machine.json or the device credential's claim; express machine-specific behaviour as a capability or setting, not as a device-id branch."
