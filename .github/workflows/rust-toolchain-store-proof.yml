@@ -82,6 +82,11 @@ jobs:
   leg-a:
     name: leg-a
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    # The pool below is the lane this job queues on by default (the default of
+    # `host-label`), written out because coord cannot expand the expression.
+    # A workflow_dispatch that names another host runs there, while coord still
+    # counts that run against this pool. Change both when the default moves.
+    # coord-pools: [self-hosted, Linux, X64, qontinui-host-nilan, ram-2g]
     runs-on: [self-hosted, Linux, X64, "${{ inputs.host-label || 'qontinui-host-nilan' }}", ram-2g]
     timeout-minutes: 20
     env:
@@ -141,6 +146,7 @@ jobs:
   leg-b:
     name: leg-b
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    # coord-pools: [self-hosted, Linux, X64, qontinui-host-nilan, ram-2g]
     runs-on: [self-hosted, Linux, X64, "${{ inputs.host-label || 'qontinui-host-nilan' }}", ram-2g]
     timeout-minutes: 20
     env:
@@ -247,6 +253,7 @@ jobs:
     name: control-a
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.control }}
     continue-on-error: true
+    # coord-pools: [self-hosted, Linux, X64, qontinui-host-nilan, ram-2g]
     runs-on: [self-hosted, Linux, X64, "${{ inputs.host-label || 'qontinui-host-nilan' }}", ram-2g]
     timeout-minutes: 60
     env:
@@ -266,6 +273,7 @@ jobs:
     name: control-b
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.control }}
     continue-on-error: true
+    # coord-pools: [self-hosted, Linux, X64, qontinui-host-nilan, ram-2g]
     runs-on: [self-hosted, Linux, X64, "${{ inputs.host-label || 'qontinui-host-nilan' }}", ram-2g]
     timeout-minutes: 60
     env:
@@ -293,6 +301,7 @@ jobs:
     name: cleanup
     needs: [leg-a, leg-b, verdict, control-a, control-b]
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    # coord-pools: [self-hosted, Linux, X64, qontinui-host-nilan, ram-2g]
     runs-on: [self-hosted, Linux, X64, "${{ inputs.host-label || 'qontinui-host-nilan' }}", ram-2g]
     timeout-minutes: 10
     env:
