@@ -1,5 +1,12 @@
 # Changelog
 
+## [9.2.0](https://github.com/qontinui/qontinui-schemas/compare/rust-v9.1.0...rust-v9.2.0) (2026-12-24)
+
+
+### Features
+
+* **spawn-contract:** declare the policy-required agents coord seeds ([b284fba](https://github.com/qontinui/qontinui-schemas/commit/b284fba3109e09e54072f03560a5e6b05dd3b94b))
+
 ## [9.1.0](https://github.com/qontinui/qontinui-schemas/compare/rust-v9.0.0...rust-v9.1.0) (2026-12-23)
 
 
