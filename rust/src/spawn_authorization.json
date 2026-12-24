@@ -138,6 +138,13 @@
       "purpose": "The `/sessions/spawn` role that dispatches `/implement-plan`; the role is the registry key the spawn is authorized under. Declared so the agent-registry retire doors (coord's POST /coord/agent-registry/retire and the web seeder's --retire-orphans) refuse a definition-less row of this name instead of disabling it, since a disabled row of this name vetoes every spawn authorized under it. NEVER seeded: an enabled row of this name would govern the spawn outright and stop a class-level disable from reaching it."
     }
   ],
+  "policy_required_agents": [
+    {
+      "agent_name": "code-reviewer",
+      "spawn_path": "in_session_subagent",
+      "purpose": "The independent pre-PR reviewer. Served policy `verification-and-evidence` clause `pre-pr-review` maps the review gate to this agent's `policy_required` flag. Coord seeds it in every tenant with `policy_required = true`, so the gate and the user's disposition can be read before any operator acts."
+    }
+  ],
   "harness_builtin_roles": [
     {
       "name": "general-purpose",

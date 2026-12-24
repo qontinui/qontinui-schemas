@@ -38,7 +38,7 @@
 //! - A class row that is deliberately NOT seeded records `seeded: false` **and
 //!   a `reason`** ([`ClassSeed`]). An omission expressed as an absent literal
 //!   is invisible; expressed as data, a test can assert on it.
-//! - **Every key is declared.** All five types are `deny_unknown_fields`, so
+//! - **Every key is declared.** All six types are `deny_unknown_fields`, so
 //!   a key this module does not know fails the PARSE rather than being
 //!   silently dropped. A hopeful `"disposition"` on a row type that has none
 //!   would otherwise read as set and behave as absent — the 2026-08-03 shape,
@@ -52,6 +52,12 @@
 //!   seeded. Its name must collide with no kind seed, class seed or runner
 //!   key: one registry name is one row, and a built-in sharing a kind's or a
 //!   runner key's name would make a switch on one silently govern the other.
+//! - An agent served policy makes REQUIRED goes in `policy_required_agents`
+//!   ([`PolicyRequiredAgent`]): the list coord's seed is to write in every
+//!   tenant with `policy_required = true` (Phase 2 of the plan named on that
+//!   type; until coord adopts it, the list seeds nothing). No other
+//!   agent ROLE is seeded: a role nobody requires is allowed without a row,
+//!   and which roles a tenant has is a fact of its own repos.
 //! - Adding a spawn path or disposition is a vocabulary change: the DB columns
 //!   are deliberately `CHECK`-free (`agent_registry.rs`'s
 //!   "Vocabulary lives in Rust, not the DB", citing coord's
@@ -186,6 +192,38 @@ pub struct HarnessBuiltinRole {
     pub purpose: String,
 }
 
+/// An agent served policy makes REQUIRED, and whose row every tenant must have
+/// with `policy_required = true`.
+///
+/// Plan `2026-12-08-a-new-tenants-agent-registry-has-no-code-reviewer-row`,
+/// Phase 1; Phase 2 is to make coord's seed write these rows.
+/// The review gate reads the agent's row, and a user records their
+/// disposition (block, degrade or warn_proceed) against it, so a tenant
+/// without the row can do neither. Everything on this list is required;
+/// nothing else is. That is why there is no `policy_required` field to set
+/// here: being listed IS the flag.
+///
+/// Meant to be seeded, unlike a [`RunnerKey`] or a [`HarnessBuiltinRole`], so
+/// it is part of [`seeded_keys`], and [`validate`] keeps its name apart from
+/// every other list. Two consequences follow:
+///
+/// - It is seeded with the contract's `default_enabled`, like every other
+///   seeded row. A user turns it off with their own recorded preference.
+/// - A row under the agent's own name governs it outright, so disabling the
+///   `in_session_subagent` class does not reach a listed agent.
+///
+/// [`seeded_keys`]: SpawnAuthorizationContract::seeded_keys
+/// [`validate`]: SpawnAuthorizationContract::validate
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PolicyRequiredAgent {
+    /// The registry key: lowercase, in the character-and-length half of
+    /// coord's `validate_agent_name` grammar (see `is_registry_agent_name`).
+    pub agent_name: String,
+    pub spawn_path: String,
+    pub purpose: String,
+}
+
 /// The only `spawn_path` a [`HarnessBuiltinRole`] may declare.
 pub const HARNESS_BUILTIN_SPAWN_PATH: &str = "in_session_subagent";
 
@@ -199,11 +237,13 @@ const MAX_AGENT_NAME_LEN: usize = 64;
 /// The character-and-length half of coord's registry-name grammar
 /// (`validate_agent_name`): 1..=64 characters of `[a-z0-9_-]`. A runner key
 /// outside it could never be stored as a row, so declaring it would protect
-/// nothing and read as if it did.
+/// nothing and read as if it did. A policy-required agent outside it would
+/// name a row no authoring door could address.
 ///
 /// Coord also refuses a short list of RESERVED names (route segments such as
 /// `prefs`). That list is coord's to own and is deliberately not copied here:
-/// a runner key never needs one, and a copy would be one more literal to drift.
+/// neither a runner key nor a policy-required agent needs one, and a copy would
+/// be one more literal to drift. This check therefore ADMITS a reserved name.
 fn is_registry_agent_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= MAX_AGENT_NAME_LEN
@@ -267,6 +307,13 @@ pub struct SpawnAuthorizationContract {
     ///
     /// [`seeded_keys`]: SpawnAuthorizationContract::seeded_keys
     pub runner_keys: Vec<RunnerKey>,
+    /// The agents served policy makes required, for coord's seed to write in
+    /// every tenant — see [`PolicyRequiredAgent`].
+    ///
+    /// No `#[serde(default)]`: the JSON is embedded in this crate, so a file
+    /// without the key is a broken edit and must fail the parse rather than
+    /// read as "no agent is required".
+    pub policy_required_agents: Vec<PolicyRequiredAgent>,
     /// The harness's built-in Agent-tool subagent types. Declared, NEVER
     /// seeded — see [`HarnessBuiltinRole`]. Not part of [`seeded_keys`].
     ///
@@ -326,8 +373,21 @@ impl SpawnAuthorizationContract {
         self.harness_builtin_role(name).is_some()
     }
 
-    /// Every `(agent_name, spawn_path)` key a seeder writes — the KIND rows
-    /// plus the seeded CLASS rows, whose `agent_name` IS the class.
+    /// The declared policy-required agent named `name`, compared
+    /// case-insensitively, as [`harness_builtin_role`] does. `None` for a name
+    /// the contract does not require.
+    ///
+    /// [`harness_builtin_role`]: SpawnAuthorizationContract::harness_builtin_role
+    pub fn policy_required_agent(&self, name: &str) -> Option<&PolicyRequiredAgent> {
+        let key = name.to_ascii_lowercase();
+        self.policy_required_agents
+            .iter()
+            .find(|a| a.agent_name == key)
+    }
+
+    /// Every `(agent_name, spawn_path)` key a seeder writes — the KIND rows,
+    /// the seeded CLASS rows, whose `agent_name` IS the class, and the
+    /// policy-required AGENT rows.
     ///
     /// This is the set a divergence test compares against the keys the
     /// runner's lookup can resolve. A key the runner can resolve that is
@@ -342,6 +402,11 @@ impl SpawnAuthorizationContract {
         keys.extend(
             self.seeded_classes()
                 .map(|c| (c.spawn_path.clone(), c.spawn_path.clone())),
+        );
+        keys.extend(
+            self.policy_required_agents
+                .iter()
+                .map(|a| (a.agent_name.clone(), a.spawn_path.clone())),
         );
         keys
     }
@@ -478,6 +543,9 @@ impl SpawnAuthorizationContract {
                 return Err(format!("seeded class `{path}` has an empty purpose"));
             }
         }
+        // Before the generic loop below, which also sees these rows and would
+        // answer first with a message that does not name the list at fault.
+        self.validate_policy_required_agents()?;
         let mut seen = std::collections::HashSet::new();
         for (name, path) in self.seeded_keys() {
             if !seen.insert((name.clone(), path.clone())) {
@@ -486,6 +554,85 @@ impl SpawnAuthorizationContract {
         }
         self.validate_runner_keys()?;
         self.validate_harness_builtin_roles()
+    }
+
+    /// The [`PolicyRequiredAgent`] arm of [`validate`](Self::validate).
+    fn validate_policy_required_agents(&self) -> Result<(), String> {
+        // An empty list would seed nothing and leave the review gate with no
+        // row to read in every tenant, which is the defect the list ends.
+        if self.policy_required_agents.is_empty() {
+            return Err("policy_required_agents must not be empty — the pre-PR \
+                        review gate reads the row this list seeds"
+                .into());
+        }
+        let mut seen = std::collections::HashSet::new();
+        for a in &self.policy_required_agents {
+            let name = a.agent_name.as_str();
+            if !is_registry_agent_name(name) {
+                return Err(format!(
+                    "policy-required agent `{name}` is outside the registry \
+                     agent_name grammar (1..={MAX_AGENT_NAME_LEN} chars of \
+                     [a-z0-9_-]; declare the name lowercased) — no row could \
+                     ever carry it"
+                ));
+            }
+            if !self.is_spawn_path(&a.spawn_path) {
+                return Err(format!(
+                    "policy-required agent `{name}` declares unknown spawn_path `{}`",
+                    a.spawn_path
+                ));
+            }
+            if a.purpose.trim().is_empty() {
+                return Err(format!(
+                    "policy-required agent `{name}` has a blank purpose"
+                ));
+            }
+            if name == FORK_SUBAGENT_TYPE {
+                return Err(format!(
+                    "`{FORK_SUBAGENT_TYPE}` is not an agent type (it clones the \
+                     calling session) and must not be declared as a \
+                     policy-required agent"
+                ));
+            }
+            // One registry name is one row, so a required agent sharing a name
+            // with any other list would be that other row too. The name is
+            // lowercase by the grammar arm; the other side is folded because
+            // neither kind names nor built-in names are grammar-checked yet
+            // at this point.
+            let same = |other: &str| other.eq_ignore_ascii_case(name);
+            // Every class seed's path is a declared spawn_path (checked in
+            // `validate`), so the spawn_paths test covers a class name too.
+            for (list, collides) in [
+                (
+                    "kind_seeds agent_name",
+                    self.kind_seeds.iter().any(|k| same(&k.agent_name)),
+                ),
+                (
+                    "spawn_path / class seed",
+                    self.spawn_paths.iter().any(|p| same(p)),
+                ),
+                (
+                    "runner_keys agent_name",
+                    self.runner_keys.iter().any(|k| same(&k.agent_name)),
+                ),
+                (
+                    "harness_builtin_roles name",
+                    self.harness_builtin_roles.iter().any(|r| same(&r.name)),
+                ),
+            ] {
+                if collides {
+                    return Err(format!(
+                        "policy-required agent `{name}` collides with a {list} — \
+                         one registry name is one row, so the two would share \
+                         one switch"
+                    ));
+                }
+            }
+            if !seen.insert(name) {
+                return Err(format!("policy-required agent `{name}` is declared twice"));
+            }
+        }
+        Ok(())
     }
 
     /// The [`HarnessBuiltinRole`] arm of [`validate`](Self::validate).
@@ -796,7 +943,11 @@ mod tests {
     fn seeded_keys_are_well_formed() {
         let c = contract();
         let keys = c.seeded_keys();
-        assert_eq!(keys.len(), 14 + 2, "14 kinds + 2 seeded classes");
+        assert_eq!(
+            keys.len(),
+            14 + 2 + 1,
+            "14 kinds + 2 seeded classes + 1 policy-required agent"
+        );
         for (_, path) in &keys {
             assert!(c.spawn_paths.contains(path), "unknown path {path}");
         }
@@ -1229,6 +1380,170 @@ mod tests {
             c.harness_builtin_roles.push(dup);
         });
         assert!(e.contains("declared twice"), "{e}");
+    }
+
+    /// The review gate's agent is declared, on the path the harness spawns it
+    /// on. By name, not by count: renaming the entry must go red here.
+    #[test]
+    fn code_reviewer_is_a_policy_required_agent() {
+        let c = contract();
+        let names: Vec<&str> = c
+            .policy_required_agents
+            .iter()
+            .map(|a| a.agent_name.as_str())
+            .collect();
+        assert_eq!(names, vec!["code-reviewer"]);
+        let a = c
+            .policy_required_agent("code-reviewer")
+            .expect("code-reviewer is declared policy-required");
+        assert_eq!(a.spawn_path, "in_session_subagent");
+    }
+
+    #[test]
+    fn policy_required_agents_are_seeded() {
+        assert!(
+            contract().seeded_keys().contains(&(
+                "code-reviewer".to_string(),
+                "in_session_subagent".to_string()
+            )),
+            "the seeder must WRITE the row the review gate reads"
+        );
+    }
+
+    #[test]
+    fn policy_required_lookup_is_case_insensitive() {
+        let c = contract();
+        assert!(c.policy_required_agent("Code-Reviewer").is_some());
+        assert!(c.policy_required_agent("test-generator").is_none());
+        // A seeded kind is a row too, but no policy requires it.
+        assert!(c.policy_required_agent("gate_continuation").is_none());
+    }
+
+    #[test]
+    fn a_contract_without_policy_required_agents_does_not_parse() {
+        let mut v: serde_json::Value = serde_json::from_str(CONTRACT_JSON).unwrap();
+        assert!(
+            v.as_object_mut()
+                .unwrap()
+                .remove("policy_required_agents")
+                .is_some(),
+            "the fixture must actually drop the key"
+        );
+        let e = serde_json::from_value::<SpawnAuthorizationContract>(v)
+            .expect_err("a missing list must not read as `no agent is required`")
+            .to_string();
+        assert!(e.contains("missing field `policy_required_agents`"), "{e}");
+    }
+
+    #[test]
+    fn a_policy_required_agent_with_an_unknown_key_is_refused() {
+        // A pure addition: every required field is still present, so this can
+        // only go green on `deny_unknown_fields`.
+        let mut v: serde_json::Value = serde_json::from_str(CONTRACT_JSON).unwrap();
+        v["policy_required_agents"][0]["disposition"] = "block".into();
+        let e = serde_json::from_value::<SpawnAuthorizationContract>(v)
+            .expect_err("an unknown key must fail the parse, not vanish")
+            .to_string();
+        assert!(e.contains("unknown field `disposition`"), "{e}");
+    }
+
+    #[test]
+    fn validate_rejects_an_empty_policy_required_list() {
+        let e = runner_key_err(|c| c.policy_required_agents.clear());
+        assert!(
+            e.contains("policy_required_agents must not be empty"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn validate_rejects_a_policy_required_agent_outside_the_registry_grammar() {
+        for bad in ["", "  ", "Code-Reviewer", "code.reviewer"] {
+            let e = runner_key_err(|c| c.policy_required_agents[0].agent_name = bad.into());
+            assert!(e.contains("policy-required agent"), "{bad:?}: {e}");
+            assert!(e.contains("agent_name grammar"), "{bad:?}: {e}");
+        }
+    }
+
+    #[test]
+    fn validate_rejects_a_policy_required_agent_on_an_unknown_path() {
+        let e = runner_key_err(|c| c.policy_required_agents[0].spawn_path = "not_a_path".into());
+        assert!(e.contains("policy-required agent"), "{e}");
+        assert!(e.contains("unknown spawn_path `not_a_path`"), "{e}");
+    }
+
+    #[test]
+    fn validate_rejects_a_policy_required_agent_with_a_blank_purpose() {
+        let e = runner_key_err(|c| c.policy_required_agents[0].purpose = " ".into());
+        assert!(
+            e.contains("policy-required agent `code-reviewer` has a blank purpose"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn validate_rejects_a_duplicate_policy_required_agent() {
+        let e = runner_key_err(|c| {
+            let dup = c.policy_required_agents[0].clone();
+            c.policy_required_agents.push(dup);
+        });
+        assert!(
+            e.contains("policy-required agent `code-reviewer` is declared twice"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn validate_rejects_fork_as_a_policy_required_agent() {
+        let e = runner_key_err(|c| c.policy_required_agents[0].agent_name = "fork".into());
+        assert!(e.contains("not an agent type"), "{e}");
+        assert!(e.contains("policy-required agent"), "{e}");
+    }
+
+    #[test]
+    fn validate_rejects_a_policy_required_agent_named_after_a_kind_seed() {
+        let e = runner_key_err(|c| {
+            c.policy_required_agents[0].agent_name = c.kind_seeds[0].agent_name.clone();
+        });
+        assert!(e.contains("collides with a kind_seeds agent_name"), "{e}");
+        assert!(e.contains("policy-required agent"), "{e}");
+        // A mixed-case kind folds onto the agent under a lowercasing lookup.
+        let e = runner_key_err(|c| c.kind_seeds[0].agent_name = "CODE-REVIEWER".into());
+        assert!(e.contains("collides with a kind_seeds agent_name"), "{e}");
+    }
+
+    #[test]
+    fn validate_rejects_a_policy_required_agent_named_after_a_spawn_path() {
+        // Every class seed's path is a spawn_path, so this covers a class too.
+        for path in valid().spawn_paths {
+            let e = runner_key_err(|c| c.policy_required_agents[0].agent_name = path.clone());
+            assert!(
+                e.contains("collides with a spawn_path / class seed"),
+                "{path}: {e}"
+            );
+            assert!(e.contains("policy-required agent"), "{path}: {e}");
+        }
+    }
+
+    #[test]
+    fn validate_rejects_a_policy_required_agent_named_after_a_runner_key() {
+        let e = runner_key_err(|c| {
+            c.policy_required_agents[0].agent_name = c.runner_keys[0].agent_name.clone();
+        });
+        assert!(e.contains("collides with a runner_keys agent_name"), "{e}");
+        assert!(e.contains("policy-required agent"), "{e}");
+    }
+
+    #[test]
+    fn validate_rejects_a_policy_required_agent_named_after_a_harness_builtin() {
+        let e = runner_key_err(|c| {
+            c.policy_required_agents[0].agent_name = c.harness_builtin_roles[0].name.clone();
+        });
+        assert!(
+            e.contains("collides with a harness_builtin_roles name"),
+            "{e}"
+        );
+        assert!(e.contains("policy-required agent"), "{e}");
     }
 
     #[test]
