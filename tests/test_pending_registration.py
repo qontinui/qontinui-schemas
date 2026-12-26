@@ -835,7 +835,51 @@ def test_prune_never_touches_the_header_or_a_comment_set_apart_from_the_rows(
     rc, _, _, after = _prune(tmp_path, monkeypatch, capsys, toml,
                              {"prs": {}, "main_schema_export": REGISTERED})
     assert rc == 0
-    assert after == HEADER + "# a note\n"
+    assert after == HEADER + "\n# a note\n"
+
+
+@pytest.mark.parametrize("eol", ["\n", "\r\n"], ids=["lf", "crlf"])
+@pytest.mark.parametrize("between", ["\n", ""], ids=["blank-line", "no-blank-line"])
+def test_pruning_in_two_runs_leaves_what_one_run_leaves(between, eol):
+    # The first row touches the header. Its cut must not join the next row's
+    # comment to the header, or that comment would outlive its row.
+    toml = HEADER + _row("CliProfile") + between + "# why New\n" + _row("NewThing")
+    toml, header = toml.replace("\n", eol), HEADER.replace("\n", eol)
+    after = pr.prune_text(toml, {"CliProfile"})
+    assert after == header + eol + ("# why New\n" + _row("NewThing")).replace("\n", eol)
+    assert pr.prune_text(after, {"NewThing"}) == header
+    assert pr.prune_text(toml, {"CliProfile", "NewThing"}) == header
+
+
+def test_prune_keeps_crlf_line_endings_and_reads_a_commented_row_header(
+        tmp_path, monkeypatch, capsys):
+    keep = HEADER + "\n# why New\n" + _row("NewThing")
+    toml = keep + "\n" + _row("CliProfile").replace("[[pending]]", "[[pending]]  # soon")
+    _audit_fixture(tmp_path, monkeypatch, {"prs": {}, "main_schema_export": REGISTERED})
+    path = tmp_path / "codegen" / "pending-registration.toml"
+    path.write_bytes(toml.replace("\n", "\r\n").encode())
+    assert _run(tmp_path, capsys, "prune")[0] == 0
+    assert path.read_bytes() == keep.replace("\n", "\r\n").encode()
+
+
+def test_prune_refuses_a_directory_without_the_file(tmp_path, monkeypatch, capsys):
+    _audit_fixture(tmp_path, monkeypatch, {"prs": {}, "main_schema_export": REGISTERED})
+    (tmp_path / "codegen" / "pending-registration.toml").unlink()
+    rc, out, err = _run(tmp_path, capsys, "prune")
+    assert (rc, out) == (2, [])
+    assert "prune: no codegen/pending-registration.toml under" in err
+
+
+def test_prune_reports_a_file_it_cannot_write(tmp_path, monkeypatch, capsys):
+    _audit_fixture(tmp_path, monkeypatch, {"prs": {}, "main_schema_export": REGISTERED})
+
+    def refuse(self, data):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(Path, "write_bytes", refuse)
+    rc, out, err = _run(tmp_path, capsys, "prune")
+    assert (rc, out) == (2, [])
+    assert "Permission denied" in err
 
 
 def test_prune_writes_nothing_when_runner_main_is_unreadable(tmp_path, monkeypatch, capsys):
@@ -849,10 +893,13 @@ def test_prune_writes_nothing_when_runner_main_is_unreadable(tmp_path, monkeypat
                          ids=["no-rows", "none-registered"])
 def test_prune_with_nothing_to_prune_leaves_the_file_byte_identical(
         tmp_path, monkeypatch, capsys, rows):
-    rc, out, _, after = _prune(tmp_path, monkeypatch, capsys, HEADER + rows,
-                               {"prs": {}, "main_schema_export": REGISTERED})
-    assert (rc, out, after) == (0, ["pending-registration prune: nothing to prune"],
-                                HEADER + rows)
+    _audit_fixture(tmp_path, monkeypatch, {"prs": {}, "main_schema_export": REGISTERED})
+    path = tmp_path / "codegen" / "pending-registration.toml"
+    before = (HEADER + rows).replace("\n", "\r\n").encode()
+    path.write_bytes(before)
+    rc, out, _ = _run(tmp_path, capsys, "prune")
+    assert (rc, out) == (0, ["pending-registration prune: nothing to prune"])
+    assert path.read_bytes() == before
 
 
 def test_prune_refuses_a_file_it_cannot_edit_as_text(tmp_path, monkeypatch, capsys):
@@ -861,13 +908,20 @@ def test_prune_refuses_a_file_it_cannot_edit_as_text(tmp_path, monkeypatch, caps
     rc, out, err, after = _prune(tmp_path, monkeypatch, capsys, toml,
                                  {"prs": {}, "main_schema_export": REGISTERED})
     assert (rc, out, after) == (2, [], toml)
-    assert "prune by hand" in err
+    assert "found 0 [[pending]] line(s) for 1 row(s)" in err
 
 
 def test_prune_refuses_an_edit_that_would_change_another_row():
     # The cut would take the table below the row with it.
     toml = _row("CliProfile") + "\n[other]\nkept = true\n"
-    with pytest.raises(pr.ModuleError, match="nothing written"):
+    with pytest.raises(pr.ModuleError, match="would change more than the rows to drop"):
+        pr.prune_text(toml, {"CliProfile"})
+
+
+def test_prune_refuses_an_edit_that_would_leave_the_file_unparsable():
+    # The only line that looks like a row header sits inside a string.
+    toml = '[["pending"]]\ntype = "CliProfile"\nnote = """\n[[pending]]\n"""\n'
+    with pytest.raises(pr.ModuleError, match="would leave it unparsable"):
         pr.prune_text(toml, {"CliProfile"})
 
 
@@ -1061,7 +1115,31 @@ def test_require_still_demands_a_row_for_a_binding_the_pr_adds(tmp_path, monkeyp
     out = capsys.readouterr().out
     assert rc == 1
     assert "  - missing entry for NewThing" in out
+    assert "Add these rows to codegen/pending-registration.toml:" in out
+    assert "replace the existing row" not in out
     assert "CliProfile" not in out
+
+
+@pytest.mark.parametrize("sibling_sha, export, this_pr, problem", [
+    (RUNNER_2118_HEAD, "fn b() {}", "230", "the row would be INERT (not registered at"),
+    # The row is wrong too (it names #230), but there is no runner PR to print.
+    ("f" * 40, 'fn b() { add!("NewThing", x::NewThing); }', "231",
+     "cannot resolve the declared runner PR"),
+], ids=["runner-pr-lacks-the-type", "declared-pr-unresolved"])
+def test_require_offers_no_replacement_row_that_would_not_help(
+        tmp_path, monkeypatch, capsys, sibling_sha, export, this_pr, problem):
+    repo, stale, _tip, head, _merge = stale_base_repo(tmp_path)
+    _require_env(monkeypatch, tmp_path, stale, head)
+    monkeypatch.setenv("SIBLING_SHA", sibling_sha)
+    monkeypatch.setenv("PR_NUMBER", this_pr)
+    gh = tmp_path / "gh.json"
+    data = json.loads(gh.read_text())
+    data["prs"]["qontinui/qontinui-runner#2118"]["schema_export"] = export
+    gh.write_text(json.dumps(data))
+    assert pr.main(["require", "--repo-root", str(repo)]) == 1
+    out = capsys.readouterr().out
+    assert problem in out
+    assert "[[pending]]" not in out
 
 
 def test_require_finds_the_base_in_a_depth_1_merge_checkout(tmp_path, monkeypatch, capsys):
