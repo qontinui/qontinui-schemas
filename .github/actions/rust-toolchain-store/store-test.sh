@@ -28,7 +28,7 @@ SUT="${RUST_TOOLCHAIN_STORE_SUT:-$here/store.sh}"
 
 # The number of cases this file defines. A case that silently stops running
 # (an early `continue`, a deleted block) makes the count differ and the run red.
-EXPECTED_CASES=179
+EXPECTED_CASES=181
 
 if ! command -v flock >/dev/null 2>&1; then
   echo "SKIPPED: flock is not on PATH here ($(uname -s)). store.sh is Linux-only;"
@@ -506,8 +506,19 @@ chmod u+w "$bin"; rm -f "$bin/rustc"
 printf '#!%s\n' "$T/probe/no-such-interpreter" > "$bin/rustc"
 chmod 555 "$bin/rustc"; chmod a-w "$bin"
 last_out=$(ensure "$R" --channel 1.95.0); rc=$?
-check "(probe) exit 127 with timeout's own 'failed to run command' is not verified: exit 3 (rc=$rc)" '[ "$rc" = 3 ] && printf "%s\n" "$last_out" | grep -Fq "it was left in place. Key $K95: rustc -vV could not be started (exit 127): timeout: failed to run command"'
+check "(probe) exit 127 with timeout's own could-not-start message is not verified: exit 3 (rc=$rc)" '[ "$rc" = 3 ] && printf "%s\n" "$last_out" | grep -Eq "it was left in place\. Key $K95: rustc -vV could not be started \(exit 127\): timeout: failed to (run command|execute process: )"'
 check "(probe) ...and the entry is left in place" 'left_in_place'
+# This machine's `timeout` words that message one way. Both known wordings must
+# be read as "not started" on every machine, so a stand-in `timeout` prints each.
+mkdir -p "$T/probe/saytimeout"
+for said in "timeout: failed to run command '/x/rustc': No such file or directory" "timeout: failed to execute process: No such file or directory (os error 2)"; do
+  printf '#!/bin/sh\ncat >&2 <<"SAID"\n%s\nSAID\nexit 127\n' "$said" > "$T/probe/saytimeout/timeout"
+  chmod 755 "$T/probe/saytimeout/timeout"
+  E+=(PATH="$T/probe/saytimeout:$PATH")
+  last_out=$(ensure "$R" --channel 1.95.0); rc=$?
+  E=(FAKE_COUNT_FILE="$T/probe/count")
+  check "(probe) a timeout that says '$said' did not start rustc: exit 3, entry left in place (rc=$rc)" '[ "$rc" = 3 ] && printf "%s\n" "$last_out" | grep -Fq "rustc -vV could not be started (exit 127): $said" && left_in_place'
+done
 # The probe runs under LC_ALL=C whatever the job's locale, so that message is
 # the one matched. This rustc answers only when it sees LC_ALL=C.
 set_tool rustc '[ "${LC_ALL:-}" = C ] || { echo "error: the probe did not run under LC_ALL=C"; exit 1; }; echo "release: 1.95.0"'
@@ -561,7 +572,7 @@ check "(probe) exit 127 from a rustc that was started is damage: the job install
 check "(probe) ...and the log says it was started and could not load" 'printf "%s\n" "$last_out" | grep -Fq "entry failed verification (rustc -vV was started and could not load or run (exit 127): rustc: error while loading shared libraries"'
 # A rustc that only PRINTS timeout's words, mid-line, and exits 127 is still a
 # rustc that was started.
-set_tool rustc 'echo "note: timeout: failed to run command is what a wrapper said"; exit 127'
+set_tool rustc 'echo "note: timeout: failed to run command is what a wrapper said"; echo "note: timeout: failed to execute process: likewise"; exit 127'
 last_out=$(ensure "$R" --channel 1.95.0); rc=$?
 check "(probe) ...and timeout's words in the middle of a line do not make it 'not started' (rc=$rc)" '[ "$rc" = 0 ] && [ "$(field "$last_out" role)" = installed ] && [ "$(find "$R/entries" -maxdepth 1 -name ".broken-$K95-*" | wc -l)" = 4 ]'
 chmod u+w "$bin"; chmod a-x "$bin/rustc"; chmod a-w "$bin"

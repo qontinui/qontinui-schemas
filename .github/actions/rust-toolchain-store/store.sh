@@ -420,13 +420,13 @@ verify_home() { # rustup-home published(0|1)
 # PROBE_OUT. Returns 0 when it exited 0. Otherwise VERIFY_WHY is set and the
 # status says which kind of failure it was:
 #   1  it was STARTED and exited with a status of its own: 1 to 123, or 127
-#      without `timeout`'s "failed to run command" text. A binary that was
+#      without `timeout`'s own could-not-start text. A binary that was
 #      started and exits 127 is taken to be at fault on disk; a stand-in that
 #      exits 127 itself is the case tested. That is evidence about the tree.
 #   2  it gave no answer of its own. `timeout` stopped it at the bound (124);
 #      `timeout` itself failed (125); the binary was found and could not be
-#      invoked (126); `timeout` printed "failed to run command" (127: the file,
-#      its interpreter or its loader was not found); it ended with a status
+#      invoked (126); `timeout` printed its could-not-start text (127: the
+#      file, its interpreter or its loader was not found); it ended with a status
 #      of 128 or above (128 plus a signal's number is a death by that signal:
 #      137 is SIGKILL, which is also what an out-of-memory kill gives, and an
 #      abort or a segmentation fault is in this arm too, whatever caused it);
@@ -435,8 +435,12 @@ verify_home() { # rustup-home published(0|1)
 #      entry from jobs still building from it.
 #
 # LC_ALL=C for the probe, so `timeout`'s own message is the text matched below
-# whatever locale the job runs in (read from GNU coreutils 9.4, 2026-12-13:
-# "timeout: failed to run command '<path>': <reason>", exit 126 or 127).
+# whatever locale the job runs in. Two implementations word it differently:
+#   GNU coreutils (read from 9.4, 2026-12-13):
+#     "timeout: failed to run command '<path>': <reason>", exit 126 or 127
+#   the `timeout` of the hosted ubuntu-26.04 image (read from a CI log,
+#   2026-12-26):
+#     "timeout: failed to execute process: <reason>", exit 127
 PROBE_OUT=""
 probe() { # label command...
   local label="$1" rc=0
@@ -452,7 +456,7 @@ probe() { # label command...
     125|126) VERIFY_WHY="$label could not be started (exit $rc): ${PROBE_OUT:0:300}"; return 2 ;;
     127)
       case $'\n'"$PROBE_OUT" in
-        *$'\n''timeout: failed to run command '*) VERIFY_WHY="$label could not be started (exit 127): ${PROBE_OUT:0:300}"; return 2 ;;
+        *$'\n''timeout: failed to run command '* | *$'\n''timeout: failed to execute process: '*) VERIFY_WHY="$label could not be started (exit 127): ${PROBE_OUT:0:300}"; return 2 ;;
       esac
       VERIFY_WHY="$label was started and could not load or run (exit 127): ${PROBE_OUT:0:300}"
       return 1

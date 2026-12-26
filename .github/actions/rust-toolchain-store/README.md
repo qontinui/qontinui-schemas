@@ -116,8 +116,8 @@ Verification has three outcomes, and only one of them moves an entry.
 | Outcome | What was seen | What the step does |
 |---|---|---|
 | verified | every check above passed | uses the entry |
-| **damaged** | the entry is not a directory; a record, a manifest or a listed file is missing; a manifest holds an unsafe path; `bin/rustc` or `bin/cargo` is not executable; or `rustc -vV` or `cargo -V` **was started** and exited with a status of its own (1 to 123, or 127 without `timeout`'s `failed to run command` message), or exited 0 without its version line, or reported another version | under the key's exclusive lock, renames the entry aside and installs again |
-| **could not verify** | every record and file is present, and `rustc -vV` or `cargo -V` gave no answer of its own: `timeout` stopped it at its 60-second bound (exit 124); `timeout` itself failed (125); the binary could not be invoked (126); `timeout` reported `failed to run command` (127 with that message); it ended with a status of 128 or above (a death by signal: 137 is a kill, which is also what an out-of-memory kill gives, and an abort, 134, or a segmentation fault, 139, is counted here too); or the machine has no `timeout` to run it under | fails **this job** with exit status 3 and the message `could not verify the entry; it was left in place`. The entry is not renamed, not replaced and not edited |
+| **damaged** | the entry is not a directory; a record, a manifest or a listed file is missing; a manifest holds an unsafe path; `bin/rustc` or `bin/cargo` is not executable; or `rustc -vV` or `cargo -V` **was started** and exited with a status of its own (1 to 123, or 127 without `timeout`'s own could-not-start message), or exited 0 without its version line, or reported another version | under the key's exclusive lock, renames the entry aside and installs again |
+| **could not verify** | every record and file is present, and `rustc -vV` or `cargo -V` gave no answer of its own: `timeout` stopped it at its 60-second bound (exit 124); `timeout` itself failed (125); the binary could not be invoked (126); `timeout` reported `failed to run command` (GNU coreutils) or `failed to execute process` (the `timeout` of the ubuntu-26.04 image) (127 with that message); it ended with a status of 128 or above (a death by signal: 137 is a kill, which is also what an out-of-memory kill gives, and an abort, 134, or a segmentation fault, 139, is counted here too); or the machine has no `timeout` to run it under | fails **this job** with exit status 3 and the message `could not verify the entry; it was left in place`. The entry is not renamed, not replaced and not edited |
 
 The third row exists because a job does not hold the lock while it builds. Jobs
 that verified the entry earlier are still compiling from that path, and a probe
@@ -548,7 +548,8 @@ or not verified"), and three cases of it do not heal without a person:
 - a `rustc` or `cargo` that dies of a signal on every run (exit status 128 or
   above, for example 139 for a segmentation fault);
 - one that cannot be invoked (exit 126), or that `timeout` reports it failed
-  to run (exit 127 with `timeout: failed to run command`), on every run;
+  to run (exit 127 with `timeout: failed to run command`, or
+  `timeout: failed to execute process` on ubuntu-26.04), on every run;
 - one that reaches the 60-second bound on every run (exit 124).
 
 All three look the same from a job: every job on the key ends with exit status 3 and
