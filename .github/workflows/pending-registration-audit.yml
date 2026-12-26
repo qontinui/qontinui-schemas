@@ -5,10 +5,13 @@ name: pending-registration-audit
 # Plan: 2026-10-13-schemas-check-drift-red-while-bindings-await-runner-registration
 #
 # WHY A SCHEDULE. `check-drift` only measures when something is pushed, so a row
-# whose runner PR closed, expired, or already landed (STALE) could otherwise sit
-# unnoticed between pushes. This job reds — with one `::error::` per row — on any
-# row that is INERT, STALE, or within 3 days of its 14-day expiry, and stays
-# green otherwise. It regenerates nothing and reads only GitHub.
+# whose runner PR closed or expired could otherwise sit unnoticed between pushes.
+# This job reds — with one `::error::` per row — on any row that is INERT, within
+# 3 days of its 14-day expiry, or whose runner PR merged without runner main
+# readably registering the type. A row whose type runner main registers (STALE)
+# hides nothing: it is a `::notice::`, the job stays green, and
+# `python3 scripts/pending_registration.py prune` deletes it. This job
+# regenerates nothing and reads only GitHub.
 #
 # WHY A SEPARATE WORKFLOW — never a job inside schema-drift.yml. coord scores
 # main per (repo, workflow name), and scheduled runs of schema-drift would feed
