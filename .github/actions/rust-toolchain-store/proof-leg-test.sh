@@ -199,7 +199,7 @@ rendezvous() { # leg run-id [extra env...]
     GITHUB_OUTPUT="$R/$id/out.$leg" GITHUB_ENV="$R/$id/env.$leg" PROOF_LEG_TEST_OFFSET_S="$OFFSET" PROOF_LEG_TEST_WAIT_S=20 "$@" \
     bash "$SUT" rendezvous > "$R/$id/log.$leg" 2>&1
   echo "$?" > "$R/$id/rc.$leg"
-  date +%s%3N > "$R/$id/returned.$leg"
+  local us=${EPOCHREALTIME//[!0-9]/}; echo "${us%???}" > "$R/$id/returned.$leg"
 }
 out_of() { sed -n "s/^$2=//p" "$1" | head -n 1; }
 rendezvous a 200 & pa=$!
