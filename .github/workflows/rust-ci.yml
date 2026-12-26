@@ -238,9 +238,13 @@ jobs:
     # change both together.
     # coord-pools: [self-hosted, Linux, X64, ram-16g] | [ubuntu-latest]
     runs-on: ${{ fromJSON((github.run_attempt == 1 && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.SCHEMAS_CI_LINUX_LANE == 'self-hosted' && (contains(github.workflow_ref, '/.github/workflows/rust-ci.yml@') || contains(github.workflow_ref, '/.github/workflows/candidate-ci.yml@')) && '["self-hosted","Linux","X64","ram-16g"]') || (github.run_attempt == 1 && needs.route.outputs.labels) || '["ubuntu-latest"]') }}
-    # A backstop for a hang: hosted runs take 3-7 min and a warm pool run about
-    # 4, and on a four-registration pool one stuck job would otherwise hold a
-    # quarter of it for the 360-min default.
+    # A backstop for a hang: one stuck job would otherwise hold its pool runner
+    # for the 360-min default. It was 30 until 2026-12-26, when a run that
+    # rebuilt every workspace crate on a loaded pool host was cancelled at 30
+    # during `cargo test` with no test failing (run 51926627577). Two that
+    # rebuilt only some of them took 24.0 and 24.2 min (runs 51930748541,
+    # 51931007986), so 24 is a lower bound. Since ci-refresh-source-mtimes.sh
+    # every pool job rebuilds them all.
     #
     # It must also contain every step bound below it, or a step that runs to
     # its own bound expires as a job timeout, which GitHub concludes
@@ -248,9 +252,8 @@ jobs:
     # (the extractor sentinel) since the provisioning env e2e moved to its own
     # job (`provisioning-env-e2e-linux`, 2026-11-11). The adopting author read
     # the job at 4.25-6.30 min hosted over 9 runs and 3.92 on the pool over 1
-    # (2026-11-03..06; run ids not kept), which leaves room for a cold cache.
-    # Re-measure before tightening this cap.
-    timeout-minutes: 30
+    # (2026-11-03..06; run ids not kept). Re-measure before tightening this cap.
+    timeout-minutes: 45
     # A newer push to a PR supersedes that PR's in-flight `rust-ci`. Same-repo
     # PR runs take a self-hosted pool slot, so without this a superseded head
     # holds its slot until it finishes, and under SCHEMAS_CI_LINUX_LANE=
@@ -442,6 +445,14 @@ jobs:
           grep -qx '/target' "$exclude" 2>/dev/null || echo '/target' >> "$exclude"
           echo "target -> $cache ($((used_kb / 1048576)) GiB already built) ($CI_CACHE_SLOT)"
 
+      # That target holds other checkouts' builds, and cargo would run their
+      # test binaries as this checkout's. The script's header has the mechanism
+      # and the incident. Before the first cargo command, under the slot's lock.
+      - name: "Self-hosted: build this checkout's crates, not the slot's last ones"
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: bash .github/scripts/ci-refresh-source-mtimes.sh
+
       # The pinned toolchain, from the keyed, immutable store under the
       # account's home (.github/actions/rust-toolchain-store; its README is the
       # contract). It reads rust-toolchain.toml itself, so this job has no
@@ -458,6 +469,13 @@ jobs:
       # run says which entry the job used and whether it installed it.
       - name: Rust toolchain
         uses: ./.github/actions/rust-toolchain-store
+
+      # Two checkouts of a stand-in crate share a target: without the refresh
+      # above the second runs the first one's binaries, with it its own. Needs
+      # the real cargo, so it follows the toolchain. Seconds, no network.
+      - name: Source mtime refresh tests
+        shell: bash
+        run: bash .github/scripts/ci-refresh-source-mtimes-test.sh
 
       # Hosted only. A self-hosted job builds in its registration's persistent
       # target (above) and must never SAVE into this repo's GitHub cache: the

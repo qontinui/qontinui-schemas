@@ -199,6 +199,16 @@
 #    declaration (.qontinui/ci-pool-variables.toml), not the code this lane
 #    builds. (Plan 2026-11-11-coord-owns-ci-lane-variables, Phase 2c.)
 #
+# 15. rust-ci's "Self-hosted: build this checkout's crates, not the slot's last
+#    ones" and "Source mtime refresh tests" steps are NOT mirrored. The first
+#    refreshes file mtimes because an Actions registration's checkout persists
+#    beside a target other checkouts build in. This lane's target persists too,
+#    but the runner checks out a new worktree for every dispatch, so its files
+#    are newer than any build that finished before the checkout. Two
+#    overlapping dispatches of this repo share that target with no per-repo
+#    lock, so this does not cover them; that is the runner's to fix. The second
+#    step tests that script.
+#
 # ===========================================================================
 
 version = 1
