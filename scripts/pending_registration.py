@@ -41,7 +41,12 @@ Modes (all print to stdout; the caller treats a non-zero exit as failure):
   decide   JSON verdict for check-generated-drift.sh arm 2
   require  a leading PR with a TRAILING sibling must carry entries for the bindings it adds,
            each naming the declared runner PR and this PR (`schemas_pr`)
-  audit    the scheduled check: red on any INERT, STALE or near-expiry entry
+  audit    the scheduled check: red on any INERT or near-expiry entry, and on a
+           merged runner PR whose type runner main does not (readably) register.
+           A row whose type runner main registers hides nothing: it is a
+           `::notice::`, not a failure
+  prune    deletes exactly those harmless rows. Run it whenever convenient:
+           GITHUB_TOKEN=$(gh auth token) python3 scripts/pending_registration.py prune
 """
 
 from __future__ import annotations
@@ -138,7 +143,8 @@ def load_entries(repo_root: Path) -> list[Entry]:
         if not isinstance(pr, str):
             raise ModuleError(f"{TOML_PATH}: pending[{i}].runner_pr must be a string")
         if t in seen:
-            raise ModuleError(f"{TOML_PATH}: duplicate row for type {t}")
+            raise ModuleError(f"{TOML_PATH}: duplicate row for type {t}; "
+                              "edit the existing row instead of adding a second one")
         seen.add(t)
         entries.append(Entry(t, pr, row.get("added"), str(row.get("schemas_pr", ""))))
     return entries
@@ -728,31 +734,39 @@ def paste_rows(types: list[str], runner_pr_hint: str, today: dt.date,
 # ── audit mode ───────────────────────────────────────────────────────────────
 
 
-def audit(entries: list[Entry], reader, today: dt.date) -> list[tuple[str, str, bool]]:
-    """(type, verdict, is_problem) per entry.
+def read_runner_main(reader) -> str:
+    """runner main's schema_export.rs; raises Unknown when it cannot be read."""
+    return reader.file_at(SIBLING_REPO, SCHEMA_EXPORT_PATH, SIBLING_DEFAULT_BRANCH)
 
-    STALE is decided FIRST: runner main registering the type, or the runner PR
-    merged into runner main, means the wait is over and the row should go —
-    reported as STALE, not as the INERT(runner PR closed) a merged PR would
-    otherwise read as. A runner PR merged into another branch has not landed:
-    it reads INERT, naming that branch, until runner main registers the type.
 
-    When runner main cannot be read, STALE is undecided, and every INERT row
-    says so. A runner PR that coord landed by rebasing it onto main reads
-    CLOSED with merged=false on GitHub, just as an abandoned one does (a land
-    that kept the PR's tip reads MERGED, and the merged arm reports it STALE).
-    Of what this audit reads, only runner main tells the two apart: landed
-    (delete the row) or abandoned (drop the row and its bindings).
+def audit(entries: list[Entry], reader, today: dt.date) -> list[tuple[str, str, str]]:
+    """(type, verdict, level) per entry; level is "error", "notice" or "ok".
+
+    Only an "error" row fails the audit. Runner main registering the type is
+    decided FIRST and is a "notice": the regeneration produces the binding, so
+    the row has nothing to absorb and hides nothing. `prune` removes it.
+
+    A runner PR merged into runner main whose type main does NOT register is an
+    "error": the binding has no producer, so the row must not simply go. A
+    runner PR merged into another branch has not landed: it reads INERT, naming
+    that branch, until runner main registers the type.
+
+    When runner main cannot be read, STALE is undecided, and every row not
+    already known to be a fault says so. A runner PR that coord landed by
+    rebasing it onto main reads CLOSED with merged=false on GitHub, just as an
+    abandoned one does (a land that kept the PR's tip reads MERGED). Of what
+    this audit reads, only runner main tells the two apart: landed (`prune`
+    removes the row) or abandoned (drop the row and its bindings).
     """
     out = []
     try:
-        main_text = reader.file_at(SIBLING_REPO, SCHEMA_EXPORT_PATH,
-                                   SIBLING_DEFAULT_BRANCH)
+        main_text = read_runner_main(reader)
     except Unknown as exc:
         main_text, main_err = None, str(exc)
     for e in entries:
         if main_text is not None and registers(main_text, e.type):
-            out.append((e.type, "STALE (runner main registers it; delete this row)", True))
+            out.append((e.type, "STALE (runner main registers it; harmless, "
+                                "`prune` removes it)", "notice"))
             continue
         m = RUNNER_PR_RE.match(e.runner_pr)
         if m and m.group(1) == SIBLING_REPO:
@@ -760,7 +774,12 @@ def audit(entries: list[Entry], reader, today: dt.date) -> list[tuple[str, str, 
                 st = reader.pr(SIBLING_REPO, int(m.group(2)))
                 if (st.state != "open" and st.merged
                         and st.base_ref == SIBLING_DEFAULT_BRANCH):
-                    out.append((e.type, "STALE (merged; delete this row)", True))
+                    if main_text is None:
+                        why = f"runner PR merged; STALE undecided: unknown({main_err})"
+                    else:
+                        why = ("runner PR merged, but runner main does not register it: "
+                               "the binding has no producer")
+                    out.append((e.type, why, "error"))
                     continue
             except Unknown:
                 pass  # metadata_verdict below reports it
@@ -768,17 +787,122 @@ def audit(entries: list[Entry], reader, today: dt.date) -> list[tuple[str, str, 
         if not ok:
             if main_text is None:
                 reason = f"{reason}; STALE undecided: unknown({main_err})"
-            out.append((e.type, f"INERT ({reason})", True))
+            out.append((e.type, f"INERT ({reason})", "error"))
             continue
         if main_text is None:
-            out.append((e.type, f"INERT (STALE undecided: unknown({main_err}))", True))
+            out.append((e.type, f"INERT (STALE undecided: unknown({main_err}))", "error"))
             continue
         left = MAX_AGE_DAYS - (today - e.added).days
         if left < EXPIRY_WARNING_DAYS:
-            out.append((e.type, f"ACTIVE, expires in {left} day(s)", True))
+            out.append((e.type, f"ACTIVE, expires in {left} day(s)", "error"))
             continue
-        out.append((e.type, f"ACTIVE ({left} day(s) left)", False))
+        out.append((e.type, f"ACTIVE ({left} day(s) left)", "ok"))
     return out
+
+
+# ── prune mode ───────────────────────────────────────────────────────────────
+
+ROW_HEADER_RE = re.compile(r"^\s*\[\[\s*pending\s*\]\]\s*(#.*)?$")
+
+
+def prune_text(text: str, drop: set[str]) -> str:
+    """`text` without the rows whose type is in `drop`.
+
+    A text edit, because tomllib cannot write. The comment block that opens the
+    file is its header and always stays. A comment block directly above a row
+    covers that row and the rows after it up to the next comment block, and goes
+    only when every row it covers goes. The result is parsed and must equal the
+    original data minus those rows; anything else is a ModuleError.
+    """
+    data = tomllib.loads(text)
+    rows = data.get("pending", [])
+    lines = re.findall(r"[^\n]*\n|[^\n]+", text)
+
+    def is_comment(i: int) -> bool:
+        return lines[i].lstrip().startswith("#")
+
+    def is_blank(i: int) -> bool:
+        return not lines[i].strip()
+
+    starts = [i for i, line in enumerate(lines) if ROW_HEADER_RE.match(line)]
+    if len(starts) != len(rows):
+        raise ModuleError(f"{TOML_PATH}: found {len(starts)} [[pending]] line(s) for "
+                          f"{len(rows)} row(s); prune by hand")
+
+    cut: set[int] = set()
+
+    def cut_with_blank_tail(start: int, end: int) -> None:
+        while end < len(lines) and is_blank(end):
+            end += 1
+        cut.update(range(start, end))
+
+    # Each comment block outside a row, as [start, end, types of the rows it covers].
+    blocks: list[list] = []
+    i = 0
+    row = 0
+    while i < len(lines):
+        if is_comment(i):
+            start = i
+            while i < len(lines) and is_comment(i):
+                i += 1
+            blocks.append([start, i, []])
+        elif row < len(starts) and i == starts[row]:
+            limit = starts[row + 1] if row + 1 < len(starts) else len(lines)
+            end = limit
+            while is_blank(end - 1) or is_comment(end - 1):
+                end -= 1  # what follows the row's last key belongs to the next one
+            name = rows[row]["type"]
+            if blocks and (blocks[-1][2] or blocks[-1][1] == i):
+                blocks[-1][2].append(name)
+            if name in drop:
+                cut_with_blank_tail(i, end)
+            i = end
+            row += 1
+        else:
+            i += 1
+    header = next((n for n in range(len(lines)) if not is_blank(n)), None)
+    for start, end, covers in blocks:
+        if start != header and covers and set(covers) <= drop:
+            cut.update(range(start, end))
+
+    kept = [line for n, line in enumerate(lines) if n not in cut]
+    if cut and max(cut) == len(lines) - 1:
+        while kept and not kept[-1].strip():
+            kept.pop()  # the blank line that separated the last kept text from a cut row
+    result = "".join(kept)
+
+    want = {k: v for k, v in data.items() if k != "pending"}
+    left = [r for r in rows if r["type"] not in drop]
+    if left:
+        want["pending"] = left
+    try:
+        got = tomllib.loads(result)
+    except tomllib.TOMLDecodeError as exc:
+        raise ModuleError(f"{TOML_PATH}: pruning would leave it unparsable ({exc}); "
+                          "nothing written, prune by hand") from exc
+    if got != want:
+        raise ModuleError(f"{TOML_PATH}: pruning would change more than the rows to drop; "
+                          "nothing written, prune by hand")
+    return result
+
+
+def prune(root: Path, entries: list[Entry], reader) -> list[str]:
+    """Delete the rows whose type runner main registers; return their types.
+
+    An unreadable runner main decides nothing, so nothing is written.
+    """
+    try:
+        main_text = read_runner_main(reader)
+    except Unknown as exc:
+        raise ModuleError(f"prune: runner main unreadable: unknown({exc}); "
+                          "nothing written") from exc
+    drop = [e.type for e in entries if registers(main_text, e.type)]
+    if drop:
+        path = root / TOML_PATH
+        # Bytes, so line endings survive.
+        text = path.read_bytes().decode("utf-8")
+        path.write_bytes(prune_text(text, set(drop)).encode("utf-8"))
+    return drop
 
 
 # ── CLI ──────────────────────────────────────────────────────────────────────
@@ -807,7 +931,7 @@ def _rows_table(title: str, rows) -> list[str]:
 
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("mode", choices=["decide", "require", "audit"])
+    ap.add_argument("mode", choices=["decide", "require", "audit", "prune"])
     ap.add_argument("--repo-root", default=".")
     ap.add_argument("--source", default=os.environ.get("SIBLING_SOURCE"))
     ap.add_argument("--pr-head", default=os.environ.get("PR_HEAD_SHA"))
@@ -849,8 +973,10 @@ def main(argv: list[str]) -> int:
             new_types = added_types(root, merge_base_parent(root, args.pr_head))
             reader = make_reader()
             declared, why = resolve_declared_pr(reader, args.sibling_sha)
-            problems = (require(entries, new_types, created, today, declared, reader, this_pr)
-                        if new_types else [])
+            failing = {t: found for t in new_types
+                       if (found := require(entries, [t], created, today, declared,
+                                            reader, this_pr))}
+            problems = [p for found in failing.values() for p in found]
             if new_types and declared is None:
                 problems.insert(0, why)
             hint = declared or f"{SIBLING_REPO}#<runner PR number>"
@@ -861,21 +987,36 @@ def main(argv: list[str]) -> int:
                   "produces, without matching codegen/pending-registration.toml entries:")
             for p in problems:
                 print(f"  - {p}")
-            missing = [t for t in new_types if t not in {e.type for e in entries}]
+            have = {e.type for e in entries}
+            missing = [t for t in failing if t not in have]
             if missing:
                 print("Add these rows to codegen/pending-registration.toml:\n")
                 print(paste_rows(missing, hint, today, this_pr))
+            for t in failing:
+                if t in have:
+                    print(f"replace the existing row for `{t}`; a second row is refused "
+                          "as a duplicate:\n")
+                    print(paste_rows([t], hint, today, this_pr))
             return 1
+
+        if args.mode == "prune":
+            dropped = prune(root, entries, make_reader()) if entries else []
+            for t in dropped:
+                print(f"pending-registration prune: removed {t}")
+            if not dropped:
+                print("pending-registration prune: nothing to prune")
+            return 0
 
         # audit
         if not entries:
             print("pending-registration audit: no entries")
             return 0
         results = audit(entries, make_reader(), today)
-        for t, v, bad in results:
-            print(f"{'::error::' if bad else ''}pending-registration: {t}: {v}")
+        prefix = {"error": "::error::", "notice": "::notice::", "ok": ""}
+        for t, v, level in results:
+            print(f"{prefix[level]}pending-registration: {t}: {v}")
         _summary(_rows_table("Pending-registration audit", [(t, v) for t, v, _ in results]))
-        return 1 if any(bad for _, _, bad in results) else 0
+        return 1 if any(level == "error" for _, _, level in results) else 0
 
     except ModuleError as exc:
         print(f"::error::pending-registration: {exc}", file=sys.stderr)
