@@ -751,8 +751,7 @@ def audit(entries: list[Entry], reader, today: dt.date) -> list[tuple[str, str, 
     runner PR merged into another branch has not landed: it reads INERT, naming
     that branch, until runner main registers the type.
 
-    When runner main cannot be read, STALE is undecided, and every row not
-    already known to be a fault says so. A runner PR that coord landed by
+    When runner main cannot be read, STALE is undecided, and every row says so. A runner PR that coord landed by
     rebasing it onto main reads CLOSED with merged=false on GitHub, just as an
     abandoned one does (a land that kept the PR's tip reads MERGED). Of what
     this audit reads, only runner main tells the two apart: landed (`prune`
@@ -865,7 +864,21 @@ def prune_text(text: str, drop: set[str]) -> str:
         if start != header and covers and set(covers) <= drop:
             cut.update(range(start, end))
 
-    kept = [line for n, line in enumerate(lines) if n not in cut]
+    kept: list[str] = []
+    gap = ""  # a blank line inside the cut just passed
+    for n, line in enumerate(lines):
+        if n in cut:
+            gap = gap or (line if is_blank(n) else "")
+            continue
+        if n - 1 in cut and not gap and is_comment(n):
+            gap = "\r\n" if line.endswith("\r\n") else "\n"
+        # Two texts the cut used to separate stay separate, above all a later
+        # comment and the header. A shared comment stays on the row it covers.
+        if (gap and kept and kept[-1].strip() and line.strip()
+                and (is_comment(n) or not kept[-1].lstrip().startswith("#"))):
+            kept.append(gap)
+        gap = ""
+        kept.append(line)
     if cut and max(cut) == len(lines) - 1:
         while kept and not kept[-1].strip():
             kept.pop()  # the blank line that separated the last kept text from a cut row
@@ -899,9 +912,12 @@ def prune(root: Path, entries: list[Entry], reader) -> list[str]:
     drop = [e.type for e in entries if registers(main_text, e.type)]
     if drop:
         path = root / TOML_PATH
-        # Bytes, so line endings survive.
-        text = path.read_bytes().decode("utf-8")
-        path.write_bytes(prune_text(text, set(drop)).encode("utf-8"))
+        try:
+            # Bytes, so line endings survive.
+            text = path.read_bytes().decode("utf-8")
+            path.write_bytes(prune_text(text, set(drop)).encode("utf-8"))
+        except OSError as exc:
+            raise ModuleError(f"prune: {TOML_PATH}: {exc}") from exc
     return drop
 
 
@@ -992,14 +1008,22 @@ def main(argv: list[str]) -> int:
             if missing:
                 print("Add these rows to codegen/pending-registration.toml:\n")
                 print(paste_rows(missing, hint, today, this_pr))
-            for t in failing:
-                if t in have:
+            for t, found in failing.items():
+                # Only when the replacement would read differently: a row that is
+                # already right (its runner PR lacks the type, or could not be
+                # read) must not be "replaced" with itself.
+                if t in have and declared and found != require(
+                        [Entry(t, declared, today, this_pr)], [t], created, today,
+                        declared, reader, this_pr):
                     print(f"replace the existing row for `{t}`; a second row is refused "
                           "as a duplicate:\n")
                     print(paste_rows([t], hint, today, this_pr))
             return 1
 
         if args.mode == "prune":
+            if not (root / TOML_PATH).is_file():
+                raise ModuleError(f"prune: no {TOML_PATH} under {root}; run it from the "
+                                  "repo root or pass --repo-root")
             dropped = prune(root, entries, make_reader()) if entries else []
             for t in dropped:
                 print(f"pending-registration prune: removed {t}")
