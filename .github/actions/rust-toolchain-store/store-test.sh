@@ -28,7 +28,7 @@ SUT="${RUST_TOOLCHAIN_STORE_SUT:-$here/store.sh}"
 
 # The number of cases this file defines. A case that silently stops running
 # (an early `continue`, a deleted block) makes the count differ and the run red.
-EXPECTED_CASES=179
+EXPECTED_CASES=186
 
 if ! command -v flock >/dev/null 2>&1; then
   echo "SKIPPED: flock is not on PATH here ($(uname -s)). store.sh is Linux-only;"
@@ -459,6 +459,15 @@ check "(refuse) ...and prints who holds it" 'printf "%s\n" "$last_out" | grep -F
 check "(refuse) ...and nothing is published" '[ ! -e "$R/entries/$K95" ]'
 kill "${holders[-1]}" 2>/dev/null; wait "${holders[-1]}" 2>/dev/null
 
+# The clock of both scripts, read out of each file and run at a fixed instant
+# whose milliseconds start with zeros, in both spellings of the separator.
+for script in store.sh proof-leg.sh; do
+  for instant in 1700000001.007123 1700000001,007123; do
+    got=$(eval "$(grep '^now_ms()' "$here/$script")"; unset EPOCHREALTIME; EPOCHREALTIME=$instant; now_ms)
+    check "(clock) $script keeps the leading zeros of the milliseconds at $instant ($got)" '[ "$got" = 1700000001007 ]'
+  done
+done
+
 # ── Damaged, or not verified ────────────────────────────────────────────────
 # Must fail on: an entry moved aside because a probe was stopped, was killed or
 # could not be started (jobs that verified it earlier are still building from
@@ -506,8 +515,22 @@ chmod u+w "$bin"; rm -f "$bin/rustc"
 printf '#!%s\n' "$T/probe/no-such-interpreter" > "$bin/rustc"
 chmod 555 "$bin/rustc"; chmod a-w "$bin"
 last_out=$(ensure "$R" --channel 1.95.0); rc=$?
-check "(probe) exit 127 with timeout's own 'failed to run command' is not verified: exit 3 (rc=$rc)" '[ "$rc" = 3 ] && printf "%s\n" "$last_out" | grep -Fq "it was left in place. Key $K95: rustc -vV could not be started (exit 127): timeout: failed to run command"'
+check "(probe) exit 127 with timeout's own could-not-start message is not verified: exit 3 (rc=$rc)" '[ "$rc" = 3 ] && printf "%s\n" "$last_out" | grep -Fq "it was left in place. Key $K95: rustc -vV could not be started (exit 127): timeout: failed to "'
 check "(probe) ...and the entry is left in place" 'left_in_place'
+# That message is the host's: GNU coreutils and uutils (Ubuntu 26.04) word it
+# differently. Both wordings are given here by a stand-in `timeout`, so each is
+# tested whichever one the host has.
+mkdir -p "$T/probe/wording"
+for spec in "GNU:timeout: failed to run command '/x/rustc': No such file or directory" \
+  "uutils:timeout: failed to execute process: No such file or directory (os error 2)"; do
+  impl=${spec%%:*}; msg=${spec#*:}
+  printf '#!/bin/sh\necho "%s" >&2\nexit 127\n' "$msg" > "$T/probe/wording/timeout"
+  chmod 755 "$T/probe/wording/timeout"
+  E+=(PATH="$T/probe/wording:$PATH")
+  last_out=$(ensure "$R" --channel 1.95.0); rc=$?
+  E=(FAKE_COUNT_FILE="$T/probe/count")
+  check "(probe) $impl's wording of that message is not verified, and the entry is left in place (rc=$rc)" '[ "$rc" = 3 ] && printf "%s\n" "$last_out" | grep -Fq "rustc -vV could not be started (exit 127): $msg" && left_in_place'
+done
 # The probe runs under LC_ALL=C whatever the job's locale, so that message is
 # the one matched. This rustc answers only when it sees LC_ALL=C.
 set_tool rustc '[ "${LC_ALL:-}" = C ] || { echo "error: the probe did not run under LC_ALL=C"; exit 1; }; echo "release: 1.95.0"'
@@ -561,9 +584,12 @@ check "(probe) exit 127 from a rustc that was started is damage: the job install
 check "(probe) ...and the log says it was started and could not load" 'printf "%s\n" "$last_out" | grep -Fq "entry failed verification (rustc -vV was started and could not load or run (exit 127): rustc: error while loading shared libraries"'
 # A rustc that only PRINTS timeout's words, mid-line, and exits 127 is still a
 # rustc that was started.
-set_tool rustc 'echo "note: timeout: failed to run command is what a wrapper said"; exit 127'
-last_out=$(ensure "$R" --channel 1.95.0); rc=$?
-check "(probe) ...and timeout's words in the middle of a line do not make it 'not started' (rc=$rc)" '[ "$rc" = 0 ] && [ "$(field "$last_out" role)" = installed ] && [ "$(find "$R/entries" -maxdepth 1 -name ".broken-$K95-*" | wc -l)" = 4 ]'
+broken=3
+for words in "failed to run command " "failed to execute process: "; do
+  set_tool rustc "echo 'note: timeout: ${words}is what a wrapper said'; exit 127"
+  last_out=$(ensure "$R" --channel 1.95.0); rc=$?; broken=$((broken + 1))
+  check "(probe) ...and '$words' in the middle of a line does not make it 'not started' (rc=$rc)" '[ "$rc" = 0 ] && [ "$(field "$last_out" role)" = installed ] && [ "$(find "$R/entries" -maxdepth 1 -name ".broken-$K95-*" | wc -l)" = "$broken" ]'
+done
 chmod u+w "$bin"; chmod a-x "$bin/rustc"; chmod a-w "$bin"
 last_out=$(ensure "$R" --channel 1.95.0); rc=$?
 check "(probe) a rustc with no execute bit is damage, read from the file and not from a probe (rc=$rc)" '[ "$rc" = 0 ] && [ "$(field "$last_out" role)" = installed ] && printf "%s\n" "$last_out" | grep -Fq "entry failed verification (bin/rustc is not an executable file): moved aside to"'

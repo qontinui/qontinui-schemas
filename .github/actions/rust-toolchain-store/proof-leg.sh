@@ -94,7 +94,8 @@ die() {
 }
 group() { if [ "${GITHUB_ACTIONS:-}" = true ]; then printf '::group::%s\n' "$(clean "$*")"; else log "--- $*"; fi; }
 endgroup() { if [ "${GITHUB_ACTIONS:-}" = true ]; then echo "::endgroup::"; fi; }
-now_ms() { date +%s%3N; }
+# As in store.sh, which says why this is not `date +%s%3N`.
+now_ms() { local us=${EPOCHREALTIME//[!0-9]/}; printf '%s\n' "${us%???}"; }
 
 # ── where this run lives ────────────────────────────────────────────────────
 
