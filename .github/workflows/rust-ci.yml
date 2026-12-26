@@ -62,6 +62,8 @@ on:
       - ".github/scripts/fleet-nouns-portability.*"
       - ".github/scripts/ci-cache-slot.sh"
       - ".github/scripts/ci-cache-slot-test.sh"
+      - ".github/scripts/ci-target-sources.py"
+      - ".github/scripts/ci-target-sources-test.sh"
       # The toolchain store the rust-ci job takes its compiler from, and its
       # tests (a step of that job).
       - ".github/actions/rust-toolchain-store/**"
@@ -250,7 +252,13 @@ jobs:
     # the job at 4.25-6.30 min hosted over 9 runs and 3.92 on the pool over 1
     # (2026-11-03..06; run ids not kept), which leaves room for a cold cache.
     # Re-measure before tightening this cap.
-    timeout-minutes: 30
+    #
+    # 45, not 30, since 2026-12-26: a self-hosted job that had to compile the
+    # whole workspace reached 30 min inside `cargo test` with nothing failing
+    # (run 51926627577 attempt 1, nilan-org-42: 12 min of clippy and build
+    # against seconds on a warm slot, then a slow vision suite). The first job
+    # on each `target-v2` entry starts cold and compiles more than that.
+    timeout-minutes: 45
     # A newer push to a PR supersedes that PR's in-flight `rust-ci`. Same-repo
     # PR runs take a self-hosted pool slot, so without this a superseded head
     # holds its slot until it finishes, and under SCHEMAS_CI_LINUX_LANE=
@@ -391,7 +399,7 @@ jobs:
           # shellcheck source=/dev/null
           . .github/scripts/ci-cache-slot.sh
           ci_cache_slot_select --root "$HOME/.cache/qontinui-schemas-ci" \
-            --budget-gib 24 --entry-bound-gib 40 --floor-gib 60 --entry target
+            --budget-gib 24 --entry-bound-gib 40 --floor-gib 60 --entry target-v2
           state="$CI_CACHE_STATE_DIR"
           job_home="$RUNNER_TEMP/home"
           mkdir -p "$job_home" "$RUNNER_TEMP/tmp"
@@ -401,6 +409,14 @@ jobs:
             chmod -R u+rwX -- "${state:?}/rustup" 2>/dev/null || true
             rm -rf -- "${state:?}/rustup"
             echo "removed the slot's unused rustup home: $state/rustup"
+          fi
+          # `target`, the entry of the workflow versions that built in it
+          # without ci-target-sources.py (below). A job of such a version may
+          # still make it again; it never writes to `target-v2`.
+          if [ -d "$state/target" ] && [ ! -L "$state/target" ]; then
+            chmod -R u+rwX -- "${state:?}/target" 2>/dev/null || true
+            rm -rf -- "${state:?}/target"
+            echo "removed the slot's retired target: $state/target"
           fi
           {
             echo "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}"
@@ -459,7 +475,21 @@ jobs:
       - name: Rust toolchain
         uses: ./.github/actions/rust-toolchain-store
 
-      # Hosted only. A self-hosted job builds in its registration's persistent
+      # The slot's target may have been built from another checkout, and cargo
+      # compares file times, not contents. Without the second step this job
+      # could test another pull request's code, or read its fixtures, and
+      # pass. The script's docstring has the mechanism. Before the first cargo
+      # command that uses ./target, after the toolchain is on PATH.
+      - name: Shared target source tests
+        shell: bash
+        run: bash .github/scripts/ci-target-sources-test.sh
+
+      - name: "Self-hosted: rebuild what the shared target was built from differently"
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: python3 -I -B .github/scripts/ci-target-sources.py target
+
+      # Hosted only. A self-hosted job builds in a slot's persistent
       # target (above) and must never SAVE into this repo's GitHub cache: the
       # key carries the OS (`Linux-x64`) but not the distro, so an entry saved
       # on a Debian 13 pool host would be restored by the next hosted ubuntu
