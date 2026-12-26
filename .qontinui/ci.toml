@@ -199,6 +199,10 @@
 #    declaration (.qontinui/ci-pool-variables.toml), not the code this lane
 #    builds. (Plan 2026-11-11-coord-owns-ci-lane-variables, Phase 2c.)
 #
+# 15. rust-ci's two ci-target-sources steps are NOT mirrored. They keep the
+#    target that self-hosted GitHub runners share honest, and that slot pool
+#    belongs to rust-ci.yml's own job.
+#
 # ===========================================================================
 
 version = 1

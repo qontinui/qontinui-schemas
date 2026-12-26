@@ -12,10 +12,11 @@ against a home another job can reach.
 ```
 
 With no inputs it reads `rust-toolchain.toml` in the step's working directory.
-Linux only (x86_64 and aarch64, glibc). The host needs `flock` (util-linux),
-`curl`, `sha256sum`, `getent`, GNU `stat` and GNU coreutils `timeout`. The
-last is required as GNU's: the check tells a binary that could not be started
-from one that was started and failed by the message GNU `timeout` prints.
+Linux only (x86_64 and aarch64, glibc). The host needs bash 5, `flock` (util-linux),
+`curl`, `sha256sum`, `getent`, GNU `stat`, and `timeout` from GNU coreutils or
+uutils (Ubuntu 26.04). Only those two: the check tells a binary that could not
+be started from one that was started and failed by the message `timeout`
+prints, and it knows their two wordings.
 
 ## Why it exists
 
@@ -116,8 +117,8 @@ Verification has three outcomes, and only one of them moves an entry.
 | Outcome | What was seen | What the step does |
 |---|---|---|
 | verified | every check above passed | uses the entry |
-| **damaged** | the entry is not a directory; a record, a manifest or a listed file is missing; a manifest holds an unsafe path; `bin/rustc` or `bin/cargo` is not executable; or `rustc -vV` or `cargo -V` **was started** and exited with a status of its own (1 to 123, or 127 without `timeout`'s `failed to run command` message), or exited 0 without its version line, or reported another version | under the key's exclusive lock, renames the entry aside and installs again |
-| **could not verify** | every record and file is present, and `rustc -vV` or `cargo -V` gave no answer of its own: `timeout` stopped it at its 60-second bound (exit 124); `timeout` itself failed (125); the binary could not be invoked (126); `timeout` reported `failed to run command` (127 with that message); it ended with a status of 128 or above (a death by signal: 137 is a kill, which is also what an out-of-memory kill gives, and an abort, 134, or a segmentation fault, 139, is counted here too); or the machine has no `timeout` to run it under | fails **this job** with exit status 3 and the message `could not verify the entry; it was left in place`. The entry is not renamed, not replaced and not edited |
+| **damaged** | the entry is not a directory; a record, a manifest or a listed file is missing; a manifest holds an unsafe path; `bin/rustc` or `bin/cargo` is not executable; or `rustc -vV` or `cargo -V` **was started** and exited with a status of its own (1 to 123, or 127 without `timeout`'s could-not-start message), or exited 0 without its version line, or reported another version | under the key's exclusive lock, renames the entry aside and installs again |
+| **could not verify** | every record and file is present, and `rustc -vV` or `cargo -V` gave no answer of its own: `timeout` stopped it at its 60-second bound (exit 124); `timeout` itself failed (125); the binary could not be invoked (126); `timeout` reported that it could not start it (127 with `failed to run command` from GNU, `failed to execute process` from uutils); it ended with a status of 128 or above (a death by signal: 137 is a kill, which is also what an out-of-memory kill gives, and an abort, 134, or a segmentation fault, 139, is counted here too); or the machine has no `timeout` to run it under | fails **this job** with exit status 3 and the message `could not verify the entry; it was left in place`. The entry is not renamed, not replaced and not edited |
 
 The third row exists because a job does not hold the lock while it builds. Jobs
 that verified the entry earlier are still compiling from that path, and a probe
@@ -548,7 +549,8 @@ or not verified"), and three cases of it do not heal without a person:
 - a `rustc` or `cargo` that dies of a signal on every run (exit status 128 or
   above, for example 139 for a segmentation fault);
 - one that cannot be invoked (exit 126), or that `timeout` reports it failed
-  to run (exit 127 with `timeout: failed to run command`), on every run;
+  to run (exit 127 with `timeout: failed to run command`, or uutils'
+  `timeout: failed to execute process`), on every run;
 - one that reaches the 60-second bound on every run (exit 124).
 
 All three look the same from a job: every job on the key ends with exit status 3 and
