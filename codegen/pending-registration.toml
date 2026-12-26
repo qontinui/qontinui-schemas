@@ -35,5 +35,8 @@
 # shape is invisible to check-drift until the runner PR lands; the next push
 # then compares it against runner main.
 #
-# CLEAN-UP. Once the runner PR lands, the row reads STALE in the push run and
-# the daily pending-registration-audit workflow reds until the row is deleted.
+# CLEAN-UP. Once runner main registers the type, the row reads STALE and hides
+# nothing. The daily pending-registration-audit workflow reports it as a notice
+# and stays green. `prune` deletes every such row, whenever convenient:
+#   GITHUB_TOKEN=$(gh auth token) python3 scripts/pending_registration.py prune
+# If the type needs a new wait before then, edit its row; a second one is refused.

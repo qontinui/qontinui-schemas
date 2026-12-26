@@ -15,6 +15,7 @@ from __future__ import annotations
 import datetime as dt
 import importlib.util
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -502,6 +503,23 @@ def test_require_reds_when_the_new_row_names_another_schemas_pr(tmp_path, monkey
             "but this PR is qontinui/qontinui-schemas#231") in capsys.readouterr().out
 
 
+def test_require_prints_the_replacement_for_a_leftover_row(tmp_path, monkeypatch, capsys):
+    repo, stale, _tip, head, _merge = stale_base_repo(tmp_path)
+    toml = repo / "codegen" / "pending-registration.toml"
+    toml.write_text(_TOML_2118.replace("#2118", "#1990"))
+    _git(repo, "commit", "-q", "--amend", "-a", "--no-edit")
+    _require_env(monkeypatch, tmp_path, stale, head)
+    assert pr.main(["require", "--repo-root", str(repo)]) == 1
+    out = capsys.readouterr().out
+    assert ("  - NewThing: runner_pr is qontinui/qontinui-runner#1990, but this run's "
+            "declared runner PR is qontinui/qontinui-runner#2118") in out
+    assert "Add these rows" not in out
+    assert ("replace the existing row for `NewThing`; a second row is refused as a duplicate:"
+            "\n\n[[pending]]\ntype = \"NewThing\"\n"
+            "runner_pr = \"qontinui/qontinui-runner#2118\"\nadded = 2026-10-13\n"
+            "schemas_pr = \"qontinui/qontinui-schemas#230\"\n") in out
+
+
 def test_resolve_declared_pr_from_the_sibling_sha():
     assert pr.resolve_declared_pr(Reader(), HEAD_SHA) == ("qontinui/qontinui-runner#1990", "")
     assert pr.resolve_declared_pr(Reader(numbers=()), HEAD_SHA) == (
@@ -526,17 +544,19 @@ def test_trailing_forms():
 # ── audit ────────────────────────────────────────────────────────────────────
 
 
+STALE_ON_MAIN = "STALE (runner main registers it; harmless, `prune` removes it)"
 NOT_ON_MAIN = "fn x() { add!(\"A11yAction\", a::A11yAction); }"
 
 
 def test_audit_flags_stale_when_runner_main_registers_it():
     out = pr.audit([entry()], Reader(), TODAY)
-    assert out == [("CliProfile", "STALE (runner main registers it; delete this row)", True)]
+    assert out == [("CliProfile", STALE_ON_MAIN, "notice")]
 
 
-def test_audit_flags_a_merged_runner_pr_as_stale_not_inert():
+def test_audit_names_the_missing_producer_of_a_merged_runner_pr():
     out = pr.audit([entry()], Reader(state="closed", merged=True, main_text=NOT_ON_MAIN), TODAY)
-    assert out == [("CliProfile", "STALE (merged; delete this row)", True)]
+    assert out == [("CliProfile", "runner PR merged, but runner main does not register it: "
+                    "the binding has no producer", "error")]
 
 
 def test_audit_reads_a_runner_pr_merged_into_another_branch_as_inert_not_stale():
@@ -544,7 +564,7 @@ def test_audit_reads_a_runner_pr_merged_into_another_branch_as_inert_not_stale()
                     main_text=NOT_ON_MAIN)
     out = pr.audit([entry()], reader, TODAY)
     assert out == [("CliProfile",
-                    "INERT (runner PR merged into feat/parent, not main)", True)]
+                    "INERT (runner PR merged into feat/parent, not main)", "error")]
 
 
 def test_audit_reads_a_merge_into_another_branch_as_stale_once_main_registers_it():
@@ -552,7 +572,7 @@ def test_audit_reads_a_merge_into_another_branch_as_stale_once_main_registers_it
                     main_text=REGISTERED)
     out = pr.audit([entry()], reader, TODAY)
     assert out == [("CliProfile",
-                    "STALE (runner main registers it; delete this row)", True)]
+                    STALE_ON_MAIN, "notice")]
 
 
 @pytest.mark.parametrize("base_ref", [None, ""], ids=["none", "empty"])
@@ -568,20 +588,20 @@ def test_audit_reads_a_merge_with_no_base_in_the_read_as_inert_not_stale():
     out = pr.audit([entry()], reader, TODAY)
     assert out == [("CliProfile",
                     "INERT (runner PR merged; "
-                    "base branch unknown(the PR read named none))", True)]
+                    "base branch unknown(the PR read named none))", "error")]
 
 
 def test_audit_flags_near_expiry():
     r = Reader(main_text=NOT_ON_MAIN)
     out = pr.audit([entry(added=TODAY - dt.timedelta(days=12))], r, TODAY)
-    assert out == [("CliProfile", "ACTIVE, expires in 2 day(s)", True)]
+    assert out == [("CliProfile", "ACTIVE, expires in 2 day(s)", "error")]
     out = pr.audit([entry(added=TODAY - dt.timedelta(days=1))], r, TODAY)
-    assert out == [("CliProfile", "ACTIVE (13 day(s) left)", False)]
+    assert out == [("CliProfile", "ACTIVE (13 day(s) left)", "ok")]
 
 
 def test_audit_flags_inert():
     out = pr.audit([entry()], Reader(state="closed", main_text=NOT_ON_MAIN), TODAY)
-    assert out == [("CliProfile", "INERT (runner PR closed)", True)]
+    assert out == [("CliProfile", "INERT (runner PR closed)", "error")]
 
 
 MAIN_ERR = "runner main: HTTP 502"
@@ -614,7 +634,7 @@ def test_audit_leaves_stale_undecided_when_runner_main_is_unreadable():
     out = pr.audit([entry()], MainUnreadable(state="closed"), TODAY)
     assert out == [("CliProfile",
                     f"INERT (runner PR closed; STALE undecided: unknown({MAIN_ERR}))",
-                    True)]
+                    "error")]
 
 
 @pytest.mark.parametrize("kw, reader, reason", [
@@ -635,29 +655,34 @@ def test_audit_marks_every_inert_reason_stale_undecided_when_main_is_unreadable(
         kw, reader, reason):
     out = pr.audit([entry(**kw)], reader, TODAY)
     assert out == [("CliProfile",
-                    f"INERT ({reason}; STALE undecided: unknown({MAIN_ERR}))", True)]
+                    f"INERT ({reason}; STALE undecided: unknown({MAIN_ERR}))", "error")]
 
 
-def test_audit_reads_a_merged_runner_pr_as_stale_when_main_is_unreadable():
+def test_audit_leaves_a_merged_runner_pr_undecided_when_main_is_unreadable():
     out = pr.audit([entry()], MainUnreadable(state="closed", merged=True), TODAY)
-    assert out == [("CliProfile", "STALE (merged; delete this row)", True)]
+    assert out == [("CliProfile", "runner PR merged; "
+                    f"STALE undecided: unknown({MAIN_ERR})", "error")]
 
 
 def test_audit_reads_an_eligible_row_as_stale_undecided_when_main_is_unreadable():
     out = pr.audit([entry()], MainUnreadable(), TODAY)
     assert out == [("CliProfile",
-                    f"INERT (STALE undecided: unknown({MAIN_ERR}))", True)]
+                    f"INERT (STALE undecided: unknown({MAIN_ERR}))", "error")]
 
 
-def _audit_fixture(tmp_path, monkeypatch, github):
+def _row(name, runner_pr=1990):
+    return (f'[[pending]]\ntype = "{name}"\n'
+            f'runner_pr = "qontinui/qontinui-runner#{runner_pr}"\n'
+            'added = 2026-10-12\nschemas_pr = "qontinui/qontinui-schemas#212"\n')
+
+
+def _audit_fixture(tmp_path, monkeypatch, github, toml=None):
     """Sets up `pending_registration.py audit` as the pending-registration-audit
     workflow runs it, on one CliProfile row, with GitHub read from `github`
-    through the fixture seam."""
+    through the fixture seam. `toml` replaces that one row."""
     (tmp_path / "codegen").mkdir()
     (tmp_path / "codegen" / "pending-registration.toml").write_text(
-        '[[pending]]\ntype = "CliProfile"\n'
-        'runner_pr = "qontinui/qontinui-runner#1990"\n'
-        'added = 2026-10-12\nschemas_pr = "qontinui/qontinui-schemas#212"\n')
+        _row("CliProfile") if toml is None else toml)
     fixture = tmp_path / "gh.json"
     fixture.write_text(json.dumps(github))
     monkeypatch.setenv("PENDING_REGISTRATION_FIXTURE", str(fixture))
@@ -693,6 +718,232 @@ def test_the_audit_command_reads_a_merge_into_another_branch_as_inert(
         "feat/parent, not main)"]
 
 
+def _runner_pr(state="open", merged=False, export=REGISTERED):
+    return {"state": state, "merged": merged, "base_ref": "main",
+            "head_sha": HEAD_SHA, "schema_export": export}
+
+
+def _run(tmp_path, capsys, mode="audit"):
+    rc = pr.main([mode, "--repo-root", str(tmp_path)])
+    out = capsys.readouterr()
+    return rc, out.out.splitlines(), out.err
+
+
+def test_audit_command_exits_0_with_a_notice_when_runner_main_registers_the_row(
+        tmp_path, monkeypatch, capsys):
+    _audit_fixture(tmp_path, monkeypatch, {
+        "prs": {"qontinui/qontinui-runner#1990": _runner_pr("closed", merged=True)},
+        "main_schema_export": REGISTERED})
+    assert _run(tmp_path, capsys) == (0, [
+        "::notice::pending-registration: CliProfile: STALE (runner main registers it; "
+        "harmless, `prune` removes it)"], "")
+
+
+def test_audit_command_reds_a_leftover_row_once_runner_main_stops_registering_it(
+        tmp_path, monkeypatch, capsys):
+    _audit_fixture(tmp_path, monkeypatch, {
+        "prs": {"qontinui/qontinui-runner#1990": _runner_pr("closed")},
+        "main_schema_export": NOT_ON_MAIN})
+    assert _run(tmp_path, capsys) == (1, [
+        "::error::pending-registration: CliProfile: INERT (runner PR closed)"], "")
+
+
+def test_audit_command_reads_a_row_whose_open_runner_pr_registers_it_as_active(
+        tmp_path, monkeypatch, capsys):
+    _audit_fixture(tmp_path, monkeypatch, {
+        "prs": {"qontinui/qontinui-runner#1990": _runner_pr()},
+        "main_schema_export": NOT_ON_MAIN})
+    assert _run(tmp_path, capsys) == (0, [
+        "pending-registration: CliProfile: ACTIVE (13 day(s) left)"], "")
+
+
+def test_audit_command_stays_red_when_an_inert_row_sits_beside_a_registered_one(
+        tmp_path, monkeypatch, capsys):
+    _audit_fixture(tmp_path, monkeypatch, {
+        "prs": {"qontinui/qontinui-runner#1990": _runner_pr("closed")},
+        "main_schema_export": REGISTERED}, _row("CliProfile") + "\n" + _row("NewThing"))
+    assert _run(tmp_path, capsys) == (1, [
+        "::notice::pending-registration: CliProfile: STALE (runner main registers it; "
+        "harmless, `prune` removes it)",
+        "::error::pending-registration: NewThing: INERT (runner PR closed)"], "")
+
+
+def test_audit_command_reds_a_merged_runner_pr_whose_type_main_does_not_register(
+        tmp_path, monkeypatch, capsys):
+    _audit_fixture(tmp_path, monkeypatch, {
+        "prs": {"qontinui/qontinui-runner#1990": _runner_pr("closed", merged=True)},
+        "main_schema_export": NOT_ON_MAIN})
+    assert _run(tmp_path, capsys) == (1, [
+        "::error::pending-registration: CliProfile: runner PR merged, but runner main "
+        "does not register it: the binding has no producer"], "")
+
+
+def test_audit_command_reds_a_merged_runner_pr_when_runner_main_is_unreadable(
+        tmp_path, monkeypatch, capsys):
+    _audit_fixture(tmp_path, monkeypatch, {
+        "prs": {"qontinui/qontinui-runner#1990": _runner_pr("closed", merged=True)}})
+    assert _run(tmp_path, capsys) == (1, [
+        "::error::pending-registration: CliProfile: runner PR merged; STALE undecided: "
+        "unknown(qontinui/qontinui-runner:src-tauri/src/schema_export.rs@main not found)"], "")
+
+
+# ── prune ────────────────────────────────────────────────────────────────────
+
+HEADER = "# the file header\n#\n# CLEAN-UP: run prune\n"
+
+
+def _prune(tmp_path, monkeypatch, capsys, toml, github):
+    """(exit code, stdout lines, stderr, the file afterwards)"""
+    _audit_fixture(tmp_path, monkeypatch, github, toml)
+    rc, out, err = _run(tmp_path, capsys, "prune")
+    return rc, out, err, (tmp_path / "codegen" / "pending-registration.toml").read_text()
+
+
+def test_prune_removes_only_the_rows_runner_main_registers(tmp_path, monkeypatch, capsys):
+    toml = (HEADER + "\n# why A11y\n" + _row("A11yAction") + "\n# why New\n" + _row("NewThing")
+            + "\n# why Cli\n" + _row("CliProfile"))
+    rc, out, _, after = _prune(tmp_path, monkeypatch, capsys, toml,
+                               {"prs": {}, "main_schema_export": REGISTERED})
+    assert rc == 0
+    assert out == ["pending-registration prune: removed A11yAction",
+                   "pending-registration prune: removed CliProfile"]
+    assert after == HEADER + "\n# why New\n" + _row("NewThing")
+
+
+def test_prune_keeps_a_shared_comment_while_any_row_under_it_stays(
+        tmp_path, monkeypatch, capsys):
+    toml = (HEADER + "\n# both wait\n# together\n" + _row("CliProfile") + "\n"
+            + _row("NewThing"))
+    rc, _, _, after = _prune(tmp_path, monkeypatch, capsys, toml,
+                             {"prs": {}, "main_schema_export": REGISTERED})
+    assert rc == 0
+    assert after == HEADER + "\n# both wait\n# together\n" + _row("NewThing")
+
+
+def test_prune_removes_a_shared_comment_with_the_last_row_under_it(
+        tmp_path, monkeypatch, capsys):
+    toml = (HEADER + "\n# both wait\n" + _row("CliProfile") + "\n" + _row("A11yAction"))
+    rc, _, _, after = _prune(tmp_path, monkeypatch, capsys, toml,
+                             {"prs": {}, "main_schema_export": REGISTERED})
+    assert rc == 0
+    assert after == HEADER
+
+
+def test_prune_never_touches_the_header_or_a_comment_set_apart_from_the_rows(
+        tmp_path, monkeypatch, capsys):
+    toml = HEADER + _row("CliProfile") + "\n# a note\n\n" + _row("A11yAction")
+    rc, _, _, after = _prune(tmp_path, monkeypatch, capsys, toml,
+                             {"prs": {}, "main_schema_export": REGISTERED})
+    assert rc == 0
+    assert after == HEADER + "\n# a note\n"
+
+
+@pytest.mark.parametrize("eol", ["\n", "\r\n"], ids=["lf", "crlf"])
+@pytest.mark.parametrize("between", ["\n", ""], ids=["blank-line", "no-blank-line"])
+def test_pruning_in_two_runs_leaves_what_one_run_leaves(between, eol):
+    # The first row touches the header. Its cut must not join the next row's
+    # comment to the header, or that comment would outlive its row.
+    toml = HEADER + _row("CliProfile") + between + "# why New\n" + _row("NewThing")
+    toml, header = toml.replace("\n", eol), HEADER.replace("\n", eol)
+    after = pr.prune_text(toml, {"CliProfile"})
+    assert after == header + eol + ("# why New\n" + _row("NewThing")).replace("\n", eol)
+    assert pr.prune_text(after, {"NewThing"}) == header
+    assert pr.prune_text(toml, {"CliProfile", "NewThing"}) == header
+
+
+def test_prune_keeps_crlf_line_endings_and_reads_a_commented_row_header(
+        tmp_path, monkeypatch, capsys):
+    keep = HEADER + "\n# why New\n" + _row("NewThing")
+    toml = keep + "\n" + _row("CliProfile").replace("[[pending]]", "[[pending]]  # soon")
+    _audit_fixture(tmp_path, monkeypatch, {"prs": {}, "main_schema_export": REGISTERED})
+    path = tmp_path / "codegen" / "pending-registration.toml"
+    path.write_bytes(toml.replace("\n", "\r\n").encode())
+    assert _run(tmp_path, capsys, "prune")[0] == 0
+    assert path.read_bytes() == keep.replace("\n", "\r\n").encode()
+
+
+def test_prune_refuses_a_directory_without_the_file(tmp_path, monkeypatch, capsys):
+    _audit_fixture(tmp_path, monkeypatch, {"prs": {}, "main_schema_export": REGISTERED})
+    (tmp_path / "codegen" / "pending-registration.toml").unlink()
+    rc, out, err = _run(tmp_path, capsys, "prune")
+    assert (rc, out) == (2, [])
+    assert "prune: no codegen/pending-registration.toml under" in err
+
+
+def test_prune_reports_a_file_it_cannot_write(tmp_path, monkeypatch, capsys):
+    _audit_fixture(tmp_path, monkeypatch, {"prs": {}, "main_schema_export": REGISTERED})
+
+    def refuse(self, data):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(Path, "write_bytes", refuse)
+    rc, out, err = _run(tmp_path, capsys, "prune")
+    assert (rc, out) == (2, [])
+    assert "Permission denied" in err
+
+
+def test_prune_writes_nothing_when_runner_main_is_unreadable(tmp_path, monkeypatch, capsys):
+    toml = HEADER + "\n" + _row("CliProfile")
+    rc, out, err, after = _prune(tmp_path, monkeypatch, capsys, toml, {"prs": {}})
+    assert (rc, out, after) == (2, [], toml)
+    assert "prune: runner main unreadable: unknown(" in err
+
+
+@pytest.mark.parametrize("rows", ["", "\n# still waiting\n" + _row("NewThing") + "\n\n"],
+                         ids=["no-rows", "none-registered"])
+def test_prune_with_nothing_to_prune_leaves_the_file_byte_identical(
+        tmp_path, monkeypatch, capsys, rows):
+    _audit_fixture(tmp_path, monkeypatch, {"prs": {}, "main_schema_export": REGISTERED})
+    path = tmp_path / "codegen" / "pending-registration.toml"
+    before = (HEADER + rows).replace("\n", "\r\n").encode()
+    path.write_bytes(before)
+    rc, out, _ = _run(tmp_path, capsys, "prune")
+    assert (rc, out) == (0, ["pending-registration prune: nothing to prune"])
+    assert path.read_bytes() == before
+
+
+def test_prune_refuses_a_file_it_cannot_edit_as_text(tmp_path, monkeypatch, capsys):
+    toml = ('pending = [{type = "CliProfile", runner_pr = "qontinui/qontinui-runner#1990", '
+            'added = 2026-10-12}]\n')
+    rc, out, err, after = _prune(tmp_path, monkeypatch, capsys, toml,
+                                 {"prs": {}, "main_schema_export": REGISTERED})
+    assert (rc, out, after) == (2, [], toml)
+    assert "found 0 [[pending]] line(s) for 1 row(s)" in err
+
+
+def test_prune_refuses_an_edit_that_would_change_another_row():
+    # The cut would take the table below the row with it.
+    toml = _row("CliProfile") + "\n[other]\nkept = true\n"
+    with pytest.raises(pr.ModuleError, match="would change more than the rows to drop"):
+        pr.prune_text(toml, {"CliProfile"})
+
+
+def test_prune_refuses_an_edit_that_would_leave_the_file_unparsable():
+    # The only line that looks like a row header sits inside a string.
+    toml = '[["pending"]]\ntype = "CliProfile"\nnote = """\n[[pending]]\n"""\n'
+    with pytest.raises(pr.ModuleError, match="would leave it unparsable"):
+        pr.prune_text(toml, {"CliProfile"})
+
+
+def test_the_script_reports_a_registered_row_then_prunes_it(tmp_path, monkeypatch):
+    # Run as the scheduled workflow and a person run it: the script, not main().
+    _audit_fixture(tmp_path, monkeypatch, {"prs": {}, "main_schema_export": REGISTERED},
+                   HEADER + "\n" + _row("CliProfile"))
+    root = Path(__file__).resolve().parents[1]
+
+    def script(mode):
+        return subprocess.run(
+            [sys.executable, "scripts/pending_registration.py", mode,
+             "--repo-root", str(tmp_path)], cwd=root, capture_output=True, text=True)
+
+    audit = script("audit")
+    assert audit.returncode == 0, audit.stdout + audit.stderr
+    assert audit.stdout.startswith("::notice::pending-registration: CliProfile: STALE")
+    assert script("prune").returncode == 0
+    assert (tmp_path / "codegen" / "pending-registration.toml").read_text() == HEADER
+    assert script("audit").stdout == "pending-registration audit: no entries\n"
+
+
 # ── the entry file and the test seam ─────────────────────────────────────────
 
 
@@ -715,7 +966,7 @@ def test_load_entries_rejects_duplicate_rows(tmp_path):
     (tmp_path / "codegen").mkdir()
     row = '[[pending]]\ntype = "CliProfile"\nrunner_pr = "qontinui/qontinui-runner#1990"\nadded = 2026-10-12\n'
     (tmp_path / "codegen" / "pending-registration.toml").write_text(row + row)
-    with pytest.raises(pr.ModuleError, match="duplicate row for type CliProfile"):
+    with pytest.raises(pr.ModuleError, match="duplicate row for type CliProfile; edit the existing row"):
         pr.load_entries(tmp_path)
 
 
@@ -770,7 +1021,6 @@ _TOML_2118 = (
 
 
 def _git(cwd, *args):
-    import subprocess
     r = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True)
     assert r.returncode == 0, (args, r.stderr)
     return r.stdout.strip()
@@ -808,7 +1058,6 @@ def stale_base_repo(tmp_path):
     head = _commit(repo, {"ts/src/generated/NewThing.d.ts": "n\n",
                           "codegen/pending-registration.toml": _TOML_2118}, "the PR")
     _git(repo, "checkout", "-q", "--detach", tip)
-    import subprocess
     subprocess.run(["git", "-C", str(repo), "merge", "-q", "--no-ff", "--no-commit", head],
                    capture_output=True, text=True)  # the toml conflicts, by design
     _git(repo, "rev-parse", "-q", "--verify", "MERGE_HEAD")  # still mid-merge
@@ -866,7 +1115,31 @@ def test_require_still_demands_a_row_for_a_binding_the_pr_adds(tmp_path, monkeyp
     out = capsys.readouterr().out
     assert rc == 1
     assert "  - missing entry for NewThing" in out
+    assert "Add these rows to codegen/pending-registration.toml:" in out
+    assert "replace the existing row" not in out
     assert "CliProfile" not in out
+
+
+@pytest.mark.parametrize("sibling_sha, export, this_pr, problem", [
+    (RUNNER_2118_HEAD, "fn b() {}", "230", "the row would be INERT (not registered at"),
+    # The row is wrong too (it names #230), but there is no runner PR to print.
+    ("f" * 40, 'fn b() { add!("NewThing", x::NewThing); }', "231",
+     "cannot resolve the declared runner PR"),
+], ids=["runner-pr-lacks-the-type", "declared-pr-unresolved"])
+def test_require_offers_no_replacement_row_that_would_not_help(
+        tmp_path, monkeypatch, capsys, sibling_sha, export, this_pr, problem):
+    repo, stale, _tip, head, _merge = stale_base_repo(tmp_path)
+    _require_env(monkeypatch, tmp_path, stale, head)
+    monkeypatch.setenv("SIBLING_SHA", sibling_sha)
+    monkeypatch.setenv("PR_NUMBER", this_pr)
+    gh = tmp_path / "gh.json"
+    data = json.loads(gh.read_text())
+    data["prs"]["qontinui/qontinui-runner#2118"]["schema_export"] = export
+    gh.write_text(json.dumps(data))
+    assert pr.main(["require", "--repo-root", str(repo)]) == 1
+    out = capsys.readouterr().out
+    assert problem in out
+    assert "[[pending]]" not in out
 
 
 def test_require_finds_the_base_in_a_depth_1_merge_checkout(tmp_path, monkeypatch, capsys):
