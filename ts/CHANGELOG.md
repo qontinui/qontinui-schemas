@@ -1,5 +1,12 @@
 # Changelog
 
+## [6.2.0](https://github.com/qontinui/qontinui-schemas/compare/ts-v6.1.0...ts-v6.2.0) (2026-12-27)
+
+
+### Features
+
+* let an accessibility target name its browser tab ([1aa57c8](https://github.com/qontinui/qontinui-schemas/commit/1aa57c8792a8a04c13d8eda05b6e9d5043b93446))
+
 ## [6.1.0](https://github.com/qontinui/qontinui-schemas/compare/ts-v6.0.0...ts-v6.1.0) (2026-12-23)
 
 

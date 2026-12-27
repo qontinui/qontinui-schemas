@@ -1,5 +1,12 @@
 # Changelog
 
+## [9.3.0](https://github.com/qontinui/qontinui-schemas/compare/rust-v9.2.0...rust-v9.3.0) (2026-12-27)
+
+
+### Features
+
+* let an accessibility target name its browser tab ([1aa57c8](https://github.com/qontinui/qontinui-schemas/commit/1aa57c8792a8a04c13d8eda05b6e9d5043b93446))
+
 ## [9.2.0](https://github.com/qontinui/qontinui-schemas/compare/rust-v9.1.0...rust-v9.2.0) (2026-12-24)
 
 
