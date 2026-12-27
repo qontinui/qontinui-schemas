@@ -636,6 +636,17 @@ pub enum TargetConfig {
         cdp_host: String,
         #[serde(default = "default_cdp_port", rename = "cdpPort")]
         cdp_port: i64,
+        /// Address of the browser tab to use. An exact match wins; otherwise the
+        /// text must occur in the address of exactly one open tab. No match, or
+        /// several, is an error. Without this field a single open tab is used
+        /// and several are refused. Setting it selects CDP, as `cdpHost` and
+        /// `cdpPort` do.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            rename = "cdpPageUrl"
+        )]
+        cdp_page_url: Option<String>,
     },
 }
 

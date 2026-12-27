@@ -97,6 +97,14 @@ export type TargetConfig =
   | {
       captureFirst: boolean;
       cdpHost: string;
+      /**
+       * Address of the browser tab to use. An exact match wins; otherwise the
+       * text must occur in the address of exactly one open tab. No match, or
+       * several, is an error. Without this field a single open tab is used
+       * and several are refused. Setting it selects CDP, as `cdpHost` and
+       * `cdpPort` do.
+       */
+      cdpPageUrl?: string | null;
       cdpPort: number;
       isInteractive?: boolean | null;
       name?: string | null;

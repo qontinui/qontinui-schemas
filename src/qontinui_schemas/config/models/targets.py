@@ -227,6 +227,11 @@ class AccessibilityTarget(BaseModel):
         capture_first: If True, capture accessibility tree before finding.
         cdp_host: CDP host for browser accessibility capture.
         cdp_port: CDP port for browser accessibility capture.
+        cdp_page_url: Address of the browser tab to use. An exact match wins;
+            otherwise the text must occur in the address of exactly one open tab.
+            No match, or several, is an error. Without this field a single open
+            tab is used and several are refused. Setting it selects CDP, as
+            cdp_host and cdp_port do.
 
     Example - by ref:
         {
@@ -263,6 +268,11 @@ class AccessibilityTarget(BaseModel):
         "localhost", alias="cdpHost", description="CDP host for capture"
     )
     cdp_port: int = Field(9222, alias="cdpPort", description="CDP port for capture")
+    cdp_page_url: str | None = Field(
+        None,
+        alias="cdpPageUrl",
+        description="Address of the browser tab, or text found in exactly one tab's",
+    )
 
     model_config = {"populate_by_name": True}
 

@@ -3738,6 +3738,7 @@ fn target_config_accessibility_variant_camelcase_roundtrips() {
         capture_first: true,
         cdp_host: "localhost".to_string(),
         cdp_port: 9222,
+        cdp_page_url: Some("https://example.test/checkout".to_string()),
     };
     let json1 = serde_json::to_string(&t).expect("serialize");
     let v: Value = serde_json::from_str(&json1).expect("parse");
@@ -3749,8 +3750,25 @@ fn target_config_accessibility_variant_camelcase_roundtrips() {
     assert_eq!(v["captureFirst"], true);
     assert_eq!(v["cdpHost"], "localhost");
     assert_eq!(v["cdpPort"], 9222);
+    assert_eq!(v["cdpPageUrl"], "https://example.test/checkout");
     let back: TargetConfig = serde_json::from_str(&json1).expect("deserialize");
     assert_eq!(json1, serde_json::to_string(&back).expect("re-serialize"));
+}
+
+#[test]
+fn target_config_accessibility_without_a_page_url_does_not_write_one() {
+    let t: TargetConfig =
+        serde_json::from_str(r#"{"type":"accessibility","role":"button"}"#).expect("deserialize");
+    assert!(matches!(
+        t,
+        TargetConfig::Accessibility {
+            cdp_page_url: None,
+            ..
+        }
+    ));
+    let v = serde_json::to_value(&t).expect("serialize");
+    assert_eq!(v["cdpPort"], 9222);
+    assert!(v.get("cdpPageUrl").is_none());
 }
 
 #[test]
