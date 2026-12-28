@@ -48,6 +48,7 @@ export type TargetConfig =
       [k: string]: unknown;
     }
   | {
+      searchOptions?: SearchOptions | null;
       stateId: string;
       stringIds: string[];
       type: "stateString";
@@ -67,6 +68,7 @@ export type TargetConfig =
   | {
       imageIds: string[];
       imageNames?: string[] | null;
+      searchOptions?: SearchOptions | null;
       stateId: string;
       stateName?: string | null;
       type: "stateImage";

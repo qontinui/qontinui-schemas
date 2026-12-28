@@ -543,6 +543,12 @@ pub enum TargetConfig {
         string_ids: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none", rename = "useAll")]
         use_all: Option<bool>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            rename = "searchOptions"
+        )]
+        search_options: Option<SearchOptions>,
     },
 
     /// Target a StateRegion by ID. Preserves the region's monitor
@@ -577,6 +583,12 @@ pub enum TargetConfig {
             rename = "imageNames"
         )]
         image_names: Option<Vec<String>>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            rename = "searchOptions"
+        )]
+        search_options: Option<SearchOptions>,
     },
 
     /// Act at the current mouse position (pure action — no localization).

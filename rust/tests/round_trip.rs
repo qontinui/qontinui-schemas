@@ -3697,6 +3697,10 @@ fn target_config_state_image_variant_roundtrips() {
         image_ids: vec!["logo".to_string()],
         state_name: Some("Home Page".to_string()),
         image_names: Some(vec!["Company logo".to_string()]),
+        search_options: Some(SearchOptions {
+            timeout: Some(5000),
+            ..Default::default()
+        }),
     };
     let json1 = serde_json::to_string(&t).expect("serialize");
     let v: Value = serde_json::from_str(&json1).expect("parse");
@@ -3704,8 +3708,27 @@ fn target_config_state_image_variant_roundtrips() {
     assert_eq!(v["stateId"], "home");
     assert_eq!(v["imageIds"][0], "logo");
     assert_eq!(v["stateName"], "Home Page");
+    assert_eq!(v["searchOptions"]["timeout"], 5000);
     let back: TargetConfig = serde_json::from_str(&json1).expect("deserialize");
     assert_eq!(json1, serde_json::to_string(&back).expect("re-serialize"));
+}
+
+#[test]
+fn target_config_state_string_variant_roundtrips() {
+    let json = r#"{"type":"stateString","stateId":"home","stringIds":["title"],"useAll":true,"searchOptions":{"timeout":5000}}"#;
+    let t: TargetConfig = serde_json::from_str(json).expect("deserialize");
+    assert_eq!(json, serde_json::to_string(&t).expect("serialize"));
+}
+
+#[test]
+fn state_targets_without_search_options_do_not_mention_them() {
+    for json in [
+        r#"{"type":"stateString","stateId":"home","stringIds":["title"]}"#,
+        r#"{"type":"stateImage","stateId":"home","imageIds":["logo"]}"#,
+    ] {
+        let t: TargetConfig = serde_json::from_str(json).expect("deserialize");
+        assert_eq!(json, serde_json::to_string(&t).expect("serialize"));
+    }
 }
 
 #[test]
