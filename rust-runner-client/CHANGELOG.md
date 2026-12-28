@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.5.4](https://github.com/qontinui/qontinui-schemas/compare/rust-runner-client-v0.5.3...rust-runner-client-v0.5.4) (2026-12-28)
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * qontinui-types bumped from 9.3.0 to 9.4.0
+
 ## [0.5.3](https://github.com/qontinui/qontinui-schemas/compare/rust-runner-client-v0.5.2...rust-runner-client-v0.5.3) (2026-12-27)
 
 

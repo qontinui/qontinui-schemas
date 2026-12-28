@@ -1,6 +1,6 @@
 {
-  "rust": "9.3.0",
-  "rust-runner-client": "0.5.3",
-  "ts": "6.2.0",
-  "ci-exec": "0.1.12"
+  "rust": "9.4.0",
+  "rust-runner-client": "0.5.4",
+  "ts": "6.3.0",
+  "ci-exec": "0.1.13"
 }

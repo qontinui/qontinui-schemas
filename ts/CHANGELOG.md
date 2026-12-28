@@ -1,5 +1,12 @@
 # Changelog
 
+## [6.3.0](https://github.com/qontinui/qontinui-schemas/compare/ts-v6.2.0...ts-v6.3.0) (2026-12-28)
+
+
+### Features
+
+* let state targets carry search options ([8915990](https://github.com/qontinui/qontinui-schemas/commit/8915990a72796534bb6b09d6a8bb657fe07b1f9a))
+
 ## [6.2.0](https://github.com/qontinui/qontinui-schemas/compare/ts-v6.1.0...ts-v6.2.0) (2026-12-27)
 
 

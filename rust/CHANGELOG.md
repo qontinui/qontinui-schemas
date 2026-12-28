@@ -1,5 +1,12 @@
 # Changelog
 
+## [9.4.0](https://github.com/qontinui/qontinui-schemas/compare/rust-v9.3.0...rust-v9.4.0) (2026-12-28)
+
+
+### Features
+
+* let state targets carry search options ([8915990](https://github.com/qontinui/qontinui-schemas/commit/8915990a72796534bb6b09d6a8bb657fe07b1f9a))
+
 ## [9.3.0](https://github.com/qontinui/qontinui-schemas/compare/rust-v9.2.0...rust-v9.3.0) (2026-12-27)
 
 
