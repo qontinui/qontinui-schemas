@@ -97,8 +97,9 @@ class WorkflowSettings(BaseModel):
     """
     Workflow-level settings.
 
-    These settings apply to the entire workflow execution. Whether a run goes on
-    after an action failed is set on the action, in its execution settings.
+    These settings apply to the entire workflow execution. What happens after an
+    action failed is not set here. The error connections of the action decide it, then
+    its own ``continueOnError``, then the failure strategy of the configuration.
     """
 
     timeout: int | None = None

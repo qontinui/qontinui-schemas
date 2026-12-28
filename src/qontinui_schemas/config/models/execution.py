@@ -38,10 +38,12 @@ class BaseActionSettings(BaseModel):
 
 
 class ExecutionSettings(BaseModel):
-    """How one action is run: its timeout, its retries, and what a failure does.
+    """How often one action is tried, and whether a run goes on after it failed.
 
-    Error connections of the action decide first what happens after a failure,
-    then ``continue_on_error``, then the failure strategy of the configuration.
+    After a failure, the error connections of the action decide first what happens,
+    then ``continue_on_error``, then the failure strategy of the configuration. An
+    action that runs others also goes on when the run went on after each of their
+    failures. A run that was stopped or ran out of time always ends.
     """
 
     timeout: int | None = None
@@ -51,7 +53,8 @@ class ExecutionSettings(BaseModel):
         alias="continueOnError",
         description=(
             "Whether the run goes on after this action failed. The action has"
-            " failed either way."
+            " failed either way. An error connection of the action wins over it."
+            " Unset leaves it to the failure strategy of the configuration."
         ),
     )
     repetition: RepetitionOptions | None = None
