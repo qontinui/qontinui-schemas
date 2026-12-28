@@ -97,11 +97,8 @@ class WorkflowSettings(BaseModel):
     """
     Workflow-level settings.
 
-    These settings apply to the entire workflow execution.
-
-    Note: Model-based GUI automation is resilient by design - workflows always
-    continue executing even if individual actions fail. There is no option to
-    stop workflow execution on action failure.
+    These settings apply to the entire workflow execution. Whether a run goes on
+    after an action failed is set on the action, in its execution settings.
     """
 
     timeout: int | None = None
