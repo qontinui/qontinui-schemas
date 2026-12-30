@@ -206,6 +206,12 @@ pub mod refusal;
 /// validator, shared by coord and the CI executor.
 pub mod run_outcomes;
 pub mod runner;
+/// What a runner, coord and an investigating session say to each other about an
+/// error the runner logged: the report, the outcome, coord's status, and the
+/// one validator of the first two. Not a schema type — nothing here is exported
+/// to TS or Python. See
+/// `2026-12-30-runner-errors-start-their-own-investigation.md`.
+pub mod runner_error_triage;
 pub mod scheduler;
 pub mod sdk_features;
 /// Session run-record vocabulary — the ONE declaration of the session work

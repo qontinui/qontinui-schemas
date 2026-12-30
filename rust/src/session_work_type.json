@@ -1,6 +1,6 @@
 {
   "$comment": "CANONICAL. The one declaration of the session run-record vocabulary (work types, initiators, end reasons, end sources, bind origins) and the classifier version. See session_work_type.rs for why this is a data file and for the rules on editing it.",
-  "classifier_version": 2,
+  "classifier_version": 3,
   "work_types": [
     {
       "name": "post_merge",
@@ -70,6 +70,11 @@
     {
       "name": "crew_distill",
       "description": "The session that runs when a crew closes and moves what the crew learned into the durable stores; spawned under the crew_distill kind.",
+      "dispatch_settable": true
+    },
+    {
+      "name": "runner_error_triage",
+      "description": "A session coord started to investigate the errors the tenant's runners report about themselves; it ends each one with a fix, a dossier entry or a finding. Spawned under the runner_error_triage kind.",
       "dispatch_settable": true
     },
     {

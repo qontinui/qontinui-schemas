@@ -802,7 +802,7 @@ mod tests {
     #[test]
     fn the_embedded_contract_parses_and_validates() {
         let c = contract();
-        assert_eq!(c.kind_seeds.len(), 14, "the fourteen coord spawn kinds");
+        assert_eq!(c.kind_seeds.len(), 15, "the fifteen coord spawn kinds");
         assert_eq!(c.spawn_paths.len(), 3);
         assert_eq!(c.dispositions, vec!["block", "degrade", "warn_proceed"]);
     }
@@ -938,6 +938,31 @@ mod tests {
         );
     }
 
+    /// The kind is the tenant's own switch for these sessions: without the seed
+    /// the only one is the class row, which stops every standing spawn at once.
+    #[test]
+    fn runner_error_triage_is_seeded_as_its_own_standing_kind() {
+        let c = contract();
+        let k = c
+            .kind_seeds
+            .iter()
+            .find(|k| k.agent_name == "runner_error_triage")
+            .expect("runner_error_triage is seeded");
+        assert_eq!(k.spawn_path, "standing_continuation");
+        assert_eq!(
+            k.purpose,
+            "Investigate the errors the tenant's runners report about themselves, and end each \
+             one with a fix, a dossier entry or a finding."
+        );
+        assert!(
+            c.seeded_keys().contains(&(
+                "runner_error_triage".to_string(),
+                "standing_continuation".to_string()
+            )),
+            "the seeder must WRITE the (kind, path) key coord's consult reads"
+        );
+    }
+
     /// Every seeded key is unique and every kind's path is a declared path.
     #[test]
     fn seeded_keys_are_well_formed() {
@@ -945,8 +970,8 @@ mod tests {
         let keys = c.seeded_keys();
         assert_eq!(
             keys.len(),
-            14 + 2 + 1,
-            "14 kinds + 2 seeded classes + 1 policy-required agent"
+            15 + 2 + 1,
+            "15 kinds + 2 seeded classes + 1 policy-required agent"
         );
         for (_, path) in &keys {
             assert!(c.spawn_paths.contains(path), "unknown path {path}");

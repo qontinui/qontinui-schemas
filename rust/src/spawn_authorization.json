@@ -84,6 +84,11 @@
       "agent_name": "crew_distill",
       "spawn_path": "standing_continuation",
       "purpose": "Move what a closing crew learned into the durable stores."
+    },
+    {
+      "agent_name": "runner_error_triage",
+      "spawn_path": "standing_continuation",
+      "purpose": "Investigate the errors the tenant's runners report about themselves, and end each one with a fix, a dossier entry or a finding."
     }
   ],
   "class_seeds": [

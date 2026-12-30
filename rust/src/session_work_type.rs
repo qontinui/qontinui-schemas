@@ -300,8 +300,8 @@ mod tests {
     #[test]
     fn the_embedded_contract_parses_and_validates() {
         let c = contract();
-        assert_eq!(c.classifier_version, 2);
-        assert_eq!(classifier_version(), 2);
+        assert_eq!(c.classifier_version, 3);
+        assert_eq!(classifier_version(), 3);
         let names: Vec<&str> = c.work_types.iter().map(|w| w.name.as_str()).collect();
         assert_eq!(
             names,
@@ -320,6 +320,7 @@ mod tests {
                 "crew_review",
                 "crew_shepherd",
                 "crew_distill",
+                "runner_error_triage",
                 "implement_plan",
                 "implement_phase",
                 "vet_imp",
@@ -593,6 +594,7 @@ mod tests {
             "crew_review",
             "crew_shepherd",
             "crew_distill",
+            "runner_error_triage",
             "onboarding_audit",
         ] {
             assert!(is_work_type(wt), "`{wt}` must be a declared work type");
@@ -631,6 +633,7 @@ mod tests {
                 "crew_review",
                 "crew_shepherd",
                 "crew_distill",
+                "runner_error_triage",
                 "implement_plan",
                 "implement_phase",
                 "vet_imp",
