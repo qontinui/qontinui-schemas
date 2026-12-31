@@ -1246,6 +1246,9 @@ pub enum RecurringAgentDispatchRole {
     /// Every lane open.
     Workhorse,
     /// Takes nothing coord sends.
+    // coord is renaming this role to `testbed`. Read both spellings; keep
+    // writing `bench` until every live runner reads `testbed`.
+    #[serde(alias = "testbed")]
     Bench,
     /// CI only.
     CiNode,
@@ -2289,6 +2292,27 @@ mod tests {
             assert_eq!(
                 serde_json::from_value::<RecurringAgentTarget>(expected).unwrap(),
                 target
+            );
+        }
+    }
+
+    #[test]
+    fn a_testbed_role_target_reads_as_bench_and_is_written_as_bench() {
+        for role in ["bench", "testbed"] {
+            let target: RecurringAgentTarget =
+                serde_json::from_value(json!({"kind": "dispatch_role", "role": role})).unwrap();
+            assert_eq!(
+                target,
+                RecurringAgentTarget::DispatchRole {
+                    role: RecurringAgentDispatchRole::Bench,
+                    exclude_devices: Vec::new(),
+                },
+                "{role}"
+            );
+            assert_eq!(
+                serde_json::to_value(&target).unwrap(),
+                json!({"kind": "dispatch_role", "role": "bench"}),
+                "{role}"
             );
         }
     }
