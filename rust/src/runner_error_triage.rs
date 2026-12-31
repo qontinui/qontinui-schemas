@@ -832,6 +832,8 @@ pub enum ReasonCode {
     /// Five starts in a row came to nothing; the next report or answer ends it.
     GaveUp,
     Pause,
+    /// No computer that may take the session is there.
+    NoComputer,
     StoreError,
     #[serde(other)]
     Unknown,
@@ -1549,6 +1551,7 @@ mod tests {
             (ReasonCode::SessionRunning, "session_running"),
             (ReasonCode::GaveUp, "gave_up"),
             (ReasonCode::Pause, "pause"),
+            (ReasonCode::NoComputer, "no_computer"),
             (ReasonCode::StoreError, "store_error"),
         ]);
     }
