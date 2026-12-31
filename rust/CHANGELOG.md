@@ -1,5 +1,13 @@
 # Changelog
 
+## [9.5.0](https://github.com/qontinui/qontinui-schemas/compare/rust-v9.4.0...rust-v9.5.0) (2026-12-31)
+
+
+### Features
+
+* add the runner_error_triage spawn kind, its work type and its forms ([5c3201a](https://github.com/qontinui/qontinui-schemas/commit/5c3201a85822196552932d12887b61b3ade1992b))
+* name the case that no computer may take a runner-error session ([a3f4a9a](https://github.com/qontinui/qontinui-schemas/commit/a3f4a9a942c5af6b2c93a316faa295df522de798))
+
 ## [9.4.0](https://github.com/qontinui/qontinui-schemas/compare/rust-v9.3.0...rust-v9.4.0) (2026-12-28)
 
 
