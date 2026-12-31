@@ -1,5 +1,12 @@
 # Changelog
 
+## [6.3.1](https://github.com/qontinui/qontinui-schemas/compare/ts-v6.3.0...ts-v6.3.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **deps:** refresh ts/package-lock.json and move vitest to 4 ([b4c5008](https://github.com/qontinui/qontinui-schemas/commit/b4c50080f7395ef360632b2a150e6b9860bbf10a))
+
 ## [6.3.0](https://github.com/qontinui/qontinui-schemas/compare/ts-v6.2.0...ts-v6.3.0) (2026-12-28)
 
 

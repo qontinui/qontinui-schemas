@@ -1,5 +1,12 @@
 # Changelog
 
+## [9.6.0](https://github.com/qontinui/qontinui-schemas/compare/rust-v9.5.0...rust-v9.6.0) (2026-12-31)
+
+
+### Features
+
+* let a recurring agent's target name the testbed role ([c1e740c](https://github.com/qontinui/qontinui-schemas/commit/c1e740c8cc3ee2ad7f39337b30c91505c6d91ab6))
+
 ## [9.5.0](https://github.com/qontinui/qontinui-schemas/compare/rust-v9.4.0...rust-v9.5.0) (2026-12-31)
 
 
