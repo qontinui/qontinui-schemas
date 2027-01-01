@@ -155,7 +155,10 @@ def verify(root: Path, fixture: Path | None, path_prefix: Path | None = None,
            if k not in ("GITHUB_WORKFLOW", "GITHUB_ACTIONS", "GITHUB_STEP_SUMMARY", "GITHUB_TOKEN",
                         "SIBLING_SOURCE", "SIBLING_SHA", "PR_HEAD_SHA", "PR_CREATED_AT", "PR_NUMBER",
                         "PENDING_REGISTRATION_FIXTURE")}
-    env.update(GENERATE_TYPES_SH=str(STUB_GENERATOR), QONTINUI_SCHEMAS_DIR=str(root),
+    # Written as the script writes its own directory, which has no drive letter in Git's bash
+    root_in_bash = subprocess.run([BASH, "-c", "pwd -P"], cwd=root, check=True,
+                                  capture_output=True, text=True).stdout.strip()
+    env.update(GENERATE_TYPES_SH=str(STUB_GENERATOR), QONTINUI_SCHEMAS_DIR=root_in_bash,
                SIBLING_SOURCE="none")
     if fixture is not None:
         env["PENDING_REGISTRATION_FIXTURE"] = str(fixture)
