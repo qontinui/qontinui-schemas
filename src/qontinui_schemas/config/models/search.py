@@ -7,10 +7,17 @@ including image matching, polling, pattern options, and match adjustments.
 
 from typing import Literal, Self
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from .base_types import SearchStrategy
 from .geometry import Coordinates, Region
+
+
+def _refuse_a_system(place: Coordinates | Region, name: str, meaning: str) -> None:
+    if place.system is not None or place.monitor_index is not None:
+        raise ValueError(
+            f"{name} cannot have a system or a monitorIndex: it is {meaning}"
+        )
 
 
 class PollingConfig(BaseModel):
@@ -71,6 +78,15 @@ class MatchAdjustment(BaseModel):
 
     model_config = {"populate_by_name": True}
 
+    @field_validator("target_offset")
+    @classmethod
+    def _refuse_an_offset_in_a_system(
+        cls, offset: Coordinates | None
+    ) -> Coordinates | None:
+        if offset:
+            _refuse_a_system(offset, "targetOffset", "a distance, not a place")
+        return offset
+
 
 class SearchOptions(BaseModel):
     """Search options for target finding."""
@@ -78,6 +94,8 @@ class SearchOptions(BaseModel):
     similarity: float | None = None
     timeout: int | None = None
     search_regions: list[Region] | None = Field(None, alias="searchRegions")
+    """Where to search, relative to the monitor that the target is searched on, else
+    in screen coordinates."""
     strategy: SearchStrategy | None = Field(None, alias="searchStrategy")
     use_defined_region: bool | None = Field(None, alias="useDefinedRegion")
     """Take the regions an image is searched in as its matches, without a search."""
@@ -95,6 +113,19 @@ class SearchOptions(BaseModel):
     capture_image: bool | None = Field(None, alias="captureImage")
 
     model_config = {"populate_by_name": True}
+
+    @field_validator("search_regions")
+    @classmethod
+    def _refuse_regions_in_a_system(
+        cls, regions: list[Region] | None
+    ) -> list[Region] | None:
+        for region in regions or []:
+            _refuse_a_system(
+                region,
+                "A search region",
+                "relative to the monitor that is searched, else in screen coordinates",
+            )
+        return regions
 
     @model_validator(mode="after")
     def _refuse_a_minimum_above_the_maximum(self) -> Self:

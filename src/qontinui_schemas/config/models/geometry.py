@@ -105,8 +105,11 @@ class Coordinates(BaseModel):
     )
     monitor_index: Optional[int] = Field(
         default=None,
+        alias="monitorIndex",
         description="Monitor index (required when system is MONITOR_RELATIVE)",
     )
+
+    model_config = {"populate_by_name": True}
 
     @model_validator(mode="after")
     def validate_monitor_index(self) -> "Coordinates":
@@ -158,8 +161,11 @@ class Region(BaseModel):
     )
     monitor_index: Optional[int] = Field(
         default=None,
+        alias="monitorIndex",
         description="Monitor index (required when system is MONITOR_RELATIVE)",
     )
+
+    model_config = {"populate_by_name": True}
 
     @model_validator(mode="after")
     def validate_monitor_index(self) -> "Region":

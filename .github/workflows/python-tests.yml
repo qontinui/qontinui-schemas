@@ -47,10 +47,41 @@ jobs:
       - name: Run pytest
         run: python -m pytest tests/ -q
 
+  # Machines with Windows are scarce, so that job is skipped unless what it tests
+  # changed. This is a condition of the job and not a path filter of the workflow: a
+  # skipped job still reports, in case it is a required check one day.
+  drift-hook-changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      changed: ${{ steps.compare.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - id: compare
+        env:
+          # A pull request is checked out as its merge, whose first parent is the base
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
+        run: |
+          changed=true
+          if git cat-file -e "$BASE^{commit}"; then
+            git diff --quiet "$BASE" HEAD -- \
+              .github/workflows/python-tests.yml \
+              scripts/check-generated-drift.sh \
+              scripts/pending_registration.py \
+              tests/fixtures/drift_hook \
+              tests/test_check_generated_drift_hook.py && changed=false
+          fi
+          echo "changed=$changed" | tee -a "$GITHUB_OUTPUT"
+
   # The drift hook's tests run a shell script through Git's bash and compare bytes, so
   # line endings, file modes and the choice of bash differ on Windows. Only that file:
   # the other tests have nothing that depends on the platform.
   drift-hook-windows:
+    needs: drift-hook-changes
+    if: needs.drift-hook-changes.outputs.changed == 'true'
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -64,6 +95,7 @@ jobs:
         run: pip install -e . 'pytest>=9,<10' 'pytest-asyncio>=1.3,<2'
 
       - name: Run pytest
+        shell: bash # PowerShell goes on after a command that failed
         run: |
           # Without Git's bash the tests are skipped, and the job would say nothing
           python -c "from tests.test_check_generated_drift_hook import BASH; assert BASH"
