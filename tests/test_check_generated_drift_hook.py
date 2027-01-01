@@ -26,7 +26,23 @@ STUB_GENERATOR = REPO / "tests" / "fixtures" / "drift_hook" / "generate_types.sh
 HEAD_SHA = "aa63c83cce0184d8cf6ac1d5aac50c181de38e4c"
 TODAY = dt.datetime.now(dt.timezone.utc).date()
 
-pytestmark = pytest.mark.skipif(shutil.which("bash") is None or shutil.which("git") is None,
+
+def find_bash() -> str | None:
+    """The bash to run the script with.
+
+    On Windows that is the one Git brings along: the name alone finds the launcher of
+    WSL in System32, which has another file system and may have no Linux to start.
+    """
+    if os.name != "nt" or shutil.which("git") is None:
+        return shutil.which("bash")
+    exec_path = subprocess.run(["git", "--exec-path"], check=True,
+                               capture_output=True, text=True).stdout.strip()
+    bash = Path(exec_path).parents[2] / "bin" / "bash.exe"
+    return str(bash) if bash.is_file() else None
+
+
+BASH = find_bash()
+pytestmark = pytest.mark.skipif(BASH is None or shutil.which("git") is None,
                                 reason="needs bash and git")
 
 TS_INDEX = (
@@ -55,7 +71,8 @@ def git(root: Path, *args: str) -> str:
 def write(root: Path, rel: str, text: str) -> None:
     p = root / rel
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(text, encoding="utf-8")
+    # bash refuses a script with the CRLF that Windows would write
+    p.write_text(text, encoding="utf-8", newline="\n")
 
 
 def toml_entry(added: dt.date = TODAY) -> str:
@@ -75,6 +92,7 @@ def make_repo(tmp_path: Path, toml: str | None, with_cli_profile: bool = True) -
     git(root, "init", "-q")
     git(root, "config", "user.email", "t@example.invalid")
     git(root, "config", "user.name", "t")
+    git(root, "config", "core.autocrlf", "false")
     for name in ("check-generated-drift.sh", "pending_registration.py"):
         write(root, f"scripts/{name}", (REPO / "scripts" / name).read_text(encoding="utf-8"))
     write(root, "ts/src/generated/A11yAction.d.ts", "export type A11yAction = 'a';\n")
@@ -144,8 +162,9 @@ def verify(root: Path, fixture: Path | None, path_prefix: Path | None = None,
     if path_prefix is not None:
         env["PATH"] = f"{path_prefix}{os.pathsep}{env['PATH']}"
     env.update(env_extra)
-    return subprocess.run(["bash", "scripts/check-generated-drift.sh", "--verify"], cwd=root,
-                          env=env, capture_output=True, text=True)
+    return subprocess.run([BASH, "scripts/check-generated-drift.sh", "--verify"], cwd=root,
+                          env=env, capture_output=True, text=True, encoding="utf-8",
+                          errors="replace")
 
 
 def errors(out: str) -> list[str]:
@@ -214,7 +233,7 @@ def test_module_crash_via_a_python3_stub_absorbs_nothing(tmp_path):
     stub_dir = tmp_path / "stubbin"
     stub_dir.mkdir()
     stub = stub_dir / "python3"
-    stub.write_text("#!/bin/sh\nexit 70\n")
+    stub.write_text("#!/bin/sh\nexit 70\n", newline="\n")
     stub.chmod(0o755)
     r = verify(root, fixture_file(tmp_path), path_prefix=stub_dir)
     out = r.stdout + r.stderr
@@ -353,7 +372,11 @@ def test_l2_a_missing_final_newline_in_a_barrel_reds(tmp_path):
 def test_l2_a_chmod_on_a_barrel_reds(tmp_path):
     root = make_repo(tmp_path, toml_entry())
     regenerate_without_cli_profile(root)
-    (root / "src/qontinui_schemas/generated/__init__.py").chmod(0o755)
+    barrel = "src/qontinui_schemas/generated/__init__.py"
+    if os.name == "nt":  # The file system has no such mode; git keeps it in the index
+        git(root, "update-index", "--chmod=+x", barrel)
+    else:
+        (root / barrel).chmod(0o755)
     r = verify(root, fixture_file(tmp_path))
     out = r.stdout + r.stderr
     assert r.returncode == 1, out
