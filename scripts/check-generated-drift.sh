@@ -780,6 +780,7 @@ arm2_diff() {
     set +e
     parsed="$(printf '%s' "$verdict" | python3 -c '
 import json, sys
+sys.stdout.reconfigure(newline="\n")  # on Windows, bash would keep the CR in each path
 v = json.load(sys.stdin)
 assert v["version"] == 1
 assert isinstance(v["exclude"], list) and all(isinstance(p, str) and p for p in v["exclude"])
