@@ -68,6 +68,7 @@ jobs:
           changed=true
           if git cat-file -e "$BASE^{commit}"; then
             git diff --quiet "$BASE" HEAD -- \
+              .gitattributes \
               .github/workflows/python-tests.yml \
               scripts/check-generated-drift.sh \
               scripts/pending_registration.py \
