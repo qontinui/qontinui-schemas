@@ -280,11 +280,11 @@ jobs:
       # step decides whether the expensive cross-repo compile is warranted.
       # Irrelevant PRs fall straight through to a green verdict in seconds.
       #
-      # The surface is the same one check-consumers uses and the same one
-      # the trigger used to filter on — all three must agree. It is the set
-      # of paths a consumer can path-depend on: the four workspace crates
-      # plus both manifests (a manifest-only bump can break resolution for
-      # any consumer that still pins a version range on a schemas path dep).
+      # The surface is the set of paths a consumer can path-depend on: the
+      # five workspace crates plus both manifests (a manifest-only bump can
+      # break resolution for any consumer that still pins a version range on
+      # a schemas path dep). test-consumer-gate-path-predicate.sh checks the
+      # filter below against the members Cargo.toml names.
       #
       # Note this is a two-dot `base..head` diff, so when `main` moves under
       # an open PR the range includes commits the PR did not author. That
@@ -311,7 +311,7 @@ jobs:
           case "$EVENT_NAME" in
             pull_request)
               git diff --no-renames --name-only -z "$BASE_SHA" "$HEAD_SHA" > "$changed_list"
-              if grep -qzE '^(rust/|rust-vision-core/|code-graph/|rust-runner-client/|Cargo\.toml$|Cargo\.lock$|\.github/workflows/runner-consumer-check\.yml$)' "$changed_list"; then
+              if grep -qzE '^(rust/|rust-vision-core/|code-graph/|rust-runner-client/|ci-exec/|Cargo\.toml$|Cargo\.lock$|\.github/workflows/runner-consumer-check\.yml$)' "$changed_list"; then
                 run_gate=true
               elif [ "$?" -ne 1 ]; then
                 echo "::error::Could not search the list of changed files, so the gate cannot be skipped."

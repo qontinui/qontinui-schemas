@@ -68,8 +68,18 @@ expect() {
   echo "ok   $name"
 }
 
-for path in rust/src/lib.rs rust/src/café.rs rust-vision-core/src/lib.rs code-graph/src/lib.rs \
-            rust-runner-client/src/lib.rs Cargo.toml Cargo.lock .github/workflows/runner-consumer-check.yml; do
+# The crates are read from Cargo.toml, so that a new member the filter does not
+# name fails here.
+members="$(sed -n 's/^members *= *\[\(.*\)\].*/\1/p' "$here/../../Cargo.toml" | tr -d '" ' | tr ',' ' ')"
+if [ -z "$members" ]; then
+  echo "FAIL: could not read the workspace members from Cargo.toml"
+  exit 1
+fi
+member_paths=()
+for member in $members; do member_paths+=("$member/src/lib.rs"); done
+
+for path in "${member_paths[@]}" rust/src/café.rs \
+            Cargo.toml Cargo.lock .github/workflows/runner-consumer-check.yml; do
   printf '%s\n' README.md "$path" ts/a.ts > "$tmp/one"
   expect "$path runs the gate" pull_request "$tmp/one" run_gate=true
 done

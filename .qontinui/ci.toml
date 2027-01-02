@@ -216,9 +216,10 @@ version = 1
 # runner#1017 makes it declarable, the answer for THIS repo is still "none", and
 # this repo is the one place in the fleet where that is a positive statement
 # rather than an absence. Cargo.toml declares
-# members = ["rust", "rust-runner-client", "rust-vision-core", "code-graph"],
-# all four in-tree, and the workspace's only `path =` dependency is
-# rust-runner-client's `qontinui-types = { path = "../rust" }` — INTRA-repo.
+# members = ["rust", "rust-runner-client", "rust-vision-core", "code-graph",
+# "ci-exec"], all five in-tree, and the workspace's only `path =` dependencies
+# are rust-runner-client's and ci-exec's `qontinui-types` on "../rust" —
+# INTRA-repo.
 # rust-ci.yml checks out nothing but this repo, and neither does this manifest.
 #
 # schema-drift.yml's "Check out sibling qontinui-runner (declared PR, else
