@@ -72,8 +72,10 @@ def newest_build(target):
     """The latest file time cargo compares sources with, 0 if none."""
     newest = 0
     for profile in ("*", "*/*"):  # target/debug, target/<triple>/debug
-        for path in glob.iglob(os.path.join(glob.escape(target), profile, ".fingerprint", "*", "*")):
-            newest = max(newest, os.stat(path).st_mtime_ns)
+        # .fingerprint/<unit>/, or build/<pkg>/<hash>/fingerprint/ in cargo's per-unit layout.
+        for layout in ((".fingerprint", "*", "*"), ("build", "*", "*", "fingerprint", "*")):
+            for path in glob.iglob(os.path.join(glob.escape(target), profile, *layout)):
+                newest = max(newest, os.stat(path).st_mtime_ns)
     return newest
 
 

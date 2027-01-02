@@ -5,7 +5,7 @@
 set -uo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 SUT="${CI_TARGET_SOURCES_SUT:-$here/ci-target-sources.py}"
-EXPECTED_CASES=23
+EXPECTED_CASES=24
 command -v cargo >/dev/null || { echo "FAIL - cargo is not on PATH"; exit 1; }
 T=$(realpath "$(mktemp -d)"); trap 'rm -rf "$T"' EXIT
 unset CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR RUSTFLAGS
@@ -93,6 +93,13 @@ r = json.load(open(sys.argv[1]))
 json.dump({p: [i, t + 3590 * 10**9] for p, (i, t) in r.items()}, open(sys.argv[1], "w"))
 P
 job b; check "(clock) b tests its own code after the clock stepped back" 'says "word=new"'
+
+# The newest build is also found where cargo's per-unit layout keeps it. Planted,
+# since the pinned cargo writes the other layout.
+fresh_slot; job a
+unit="$T/target/debug/build/demo/0123456789abcdef/fingerprint"; mkdir -p "$unit"; touch -d '1 hour' "$unit/lib-demo"
+lib b new; aged b; begin b
+check "(per-unit) a changed file is newer than a per-unit build" '[ "$T/b/src/lib.rs" -nt "$unit/lib-demo" ]'
 
 # Stopped jobs: the record is written, the build is not made.
 fresh_slot; job a; begin b; begin a; build a
