@@ -103,7 +103,7 @@ class SearchOptions(BaseModel):
     """The best matches to click or highlight at most; 0 or less is no limit. Without
     it only the best one is."""
     min_matches: int | None = Field(None, alias="minMatches", ge=0)
-    """With fewer matches, a target that is looked for is not found."""
+    """An image or text target that is waited for is not found with fewer matches."""
     max_matches: int | None = Field(None, alias="maxMatches", ge=0)
     """The best matches to return at most; 0 is no limit."""
     polling: PollingConfig | None = None

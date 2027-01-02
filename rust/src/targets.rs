@@ -217,6 +217,8 @@ pub struct MatchAdjustment {
         alias = "target_position"
     )]
     pub target_position: Option<String>,
+    /// A distance added to the target position. It cannot have a `system` or a
+    /// `monitorIndex`: the Python config models refuse one.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -277,6 +279,9 @@ pub struct SearchOptions {
     pub similarity: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none", alias = "timeout")]
     pub timeout: Option<i64>,
+    /// Where to search, relative to the monitor that the target is searched on, else
+    /// in screen coordinates. A region cannot have a `system` or a `monitorIndex`:
+    /// the Python config models refuse one.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -291,6 +296,7 @@ pub struct SearchOptions {
         alias = "strategy"
     )]
     pub strategy: Option<SearchStrategy>,
+    /// Take the regions an image is searched in as its matches, without a search.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -298,6 +304,8 @@ pub struct SearchOptions {
         alias = "use_defined_region"
     )]
     pub use_defined_region: Option<bool>,
+    /// The best matches to click or highlight at most; 0 or less is no limit. Without
+    /// it only the best one is.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -305,6 +313,8 @@ pub struct SearchOptions {
         alias = "max_matches_to_act_on"
     )]
     pub max_matches_to_act_on: Option<i64>,
+    /// An image or text target that is waited for is not found with fewer matches. 0 or
+    /// more, and not above a `maxMatches` other than 0.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -312,6 +322,7 @@ pub struct SearchOptions {
         alias = "min_matches"
     )]
     pub min_matches: Option<i64>,
+    /// The best matches to return at most; 0 is no limit. 0 or more.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -323,6 +334,7 @@ pub struct SearchOptions {
     pub polling: Option<PollingConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none", alias = "pattern")]
     pub pattern: Option<PatternOptions>,
+    /// Changes the region and target of every match of an image or text.
     #[serde(default, skip_serializing_if = "Option::is_none", alias = "adjustment")]
     pub adjustment: Option<MatchAdjustment>,
     #[serde(

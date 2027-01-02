@@ -18,6 +18,10 @@ export interface MatchAdjustment {
   addW?: number | null;
   addX?: number | null;
   addY?: number | null;
+  /**
+   * A distance added to the target position. It cannot have a `system` or a
+   * `monitorIndex`: the Python config models refuse one.
+   */
   targetOffset?: Coordinates | null;
   targetPosition?: string | null;
 }
