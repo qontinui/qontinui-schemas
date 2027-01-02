@@ -1245,7 +1245,7 @@ pub enum VgaAction {
 ///
 /// Delegates to the Python `qontinui.vga.worker` via the `python-bridge` IPC.
 /// The worker loads the referenced state machine (`state_machine_id` →
-/// `runner.vga_state_machines`), focuses `target_process`, and executes each
+/// `project.vga_state_machines`), focuses `target_process`, and executes each
 /// entry in `action_sequence` by grounding the element prompt against a fresh
 /// screenshot and dispatching the HAL click/type/wait primitive.
 ///
@@ -1260,7 +1260,7 @@ pub enum VgaAction {
 pub struct VgaAutomateStep {
     #[serde(flatten)]
     pub base: BaseStepFields,
-    /// UUID referencing `runner.vga_state_machines.id` — the persisted state
+    /// UUID referencing `project.vga_state_machines.id` — the persisted state
     /// machine that defines the elements this step may click / type into /
     /// wait for.
     ///
