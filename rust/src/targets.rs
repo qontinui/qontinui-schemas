@@ -313,8 +313,8 @@ pub struct SearchOptions {
         alias = "max_matches_to_act_on"
     )]
     pub max_matches_to_act_on: Option<i64>,
-    /// With fewer matches, a target that is looked for is not found. 0 or more, and
-    /// not above a `maxMatches` other than 0.
+    /// An image or text target that is waited for is not found with fewer matches. 0 or
+    /// more, and not above a `maxMatches` other than 0.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

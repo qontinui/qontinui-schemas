@@ -195,7 +195,7 @@ class SearchOptions(BaseModel):
     minMatches: Annotated[
         int | None,
         Field(
-            description='With fewer matches, a target that is looked for is not found. 0 or more, and\nnot above a `maxMatches` other than 0.'
+            description='An image or text target that is waited for is not found with fewer matches. 0 or\nmore, and not above a `maxMatches` other than 0.'
         ),
     ] = None
     pattern: PatternOptions | None = None

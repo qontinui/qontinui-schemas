@@ -33,8 +33,8 @@ export interface SearchOptions {
    */
   maxMatchesToActOn?: number | null;
   /**
-   * With fewer matches, a target that is looked for is not found. 0 or more, and
-   * not above a `maxMatches` other than 0.
+   * An image or text target that is waited for is not found with fewer matches. 0 or
+   * more, and not above a `maxMatches` other than 0.
    */
   minMatches?: number | null;
   pattern?: PatternOptions | null;
