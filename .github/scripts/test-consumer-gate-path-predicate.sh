@@ -69,7 +69,7 @@ expect() {
 }
 
 for path in rust/src/lib.rs rust/src/café.rs rust-vision-core/src/lib.rs code-graph/src/lib.rs \
-            rust-runner-client/src/lib.rs Cargo.toml Cargo.lock .github/workflows/runner-consumer-check.yml; do
+            rust-runner-client/src/lib.rs ci-exec/src/lib.rs Cargo.toml Cargo.lock .github/workflows/runner-consumer-check.yml; do
   printf '%s\n' README.md "$path" ts/a.ts > "$tmp/one"
   expect "$path runs the gate" pull_request "$tmp/one" run_gate=true
 done
