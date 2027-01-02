@@ -1,0 +1,45 @@
+name: shared-ci-files-parity
+
+# Daily: are the CI files shared with qontinui-supervisor still byte-identical?
+#
+# WHY A SCHEDULE AND NOT A PR CHECK. The first half of every paired edit differs
+# from the other repo, so a required comparison could never be satisfied. A
+# `schedule` run establishes no main baseline for coord, so its red is an alarm
+# that holds nothing (see pending-registration-audit.yml). The other half of a
+# paired edit still in flight can red one run; the next one clears it.
+#
+# Public repo: GitHub-hosted runner, no spend.
+
+on:
+  schedule:
+    - cron: "37 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: shared-ci-files-parity
+  cancel-in-progress: true
+
+jobs:
+  parity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/checkout@v5
+        with:
+          repository: qontinui/qontinui-supervisor
+          ref: main
+          path: peer-qontinui-supervisor
+          persist-credentials: false
+
+      - name: Comparison can fail
+        run: bash .github/scripts/shared-ci-files-parity-test.sh
+
+      - name: Shared CI files match qontinui-supervisor
+        run: bash .github/scripts/shared-ci-files-parity.sh peer-qontinui-supervisor
