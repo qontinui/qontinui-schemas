@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Are the CI files this repo shares with qontinui-supervisor still byte-identical?
 #
-# ci-cache-slot.sh and its test are declared byte-identical copies, and only a
-# header comment said so: a test fix that landed in supervisor alone left this
-# repo's copy failing an unrelated land six days later (schemas#420, fixed by
-# schemas#421).
+# ci-cache-slot.sh, ci-target-sources.py and their tests are byte-identical
+# copies that nothing compared: a slot test fix that landed in supervisor alone
+# left this repo's copy failing an unrelated land six days later (schemas#420,
+# fixed by schemas#421).
 #
 # Usage: shared-ci-files-parity.sh <qontinui-supervisor checkout>
 # Exit:  0 every pair equal; 1 a pair differs; 2 UNKNOWN (a file that cannot be
@@ -18,6 +18,8 @@ peer="${1:?usage: $0 <qontinui-supervisor checkout>}"
 roster=(
   .github/scripts/ci-cache-slot.sh:.github/scripts/ci-cache-slot.sh
   .github/scripts/ci-cache-slot-test.sh:.github/scripts/test-ci-cache-slot.sh
+  .github/scripts/ci-target-sources.py:.github/scripts/ci-target-sources.py
+  .github/scripts/ci-target-sources-test.sh:.github/scripts/ci-target-sources-test.sh
 )
 
 differs=0
