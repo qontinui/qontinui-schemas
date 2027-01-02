@@ -368,8 +368,8 @@ jobs:
       #   4. A warm, persistent target. actions/checkout cleans with `git clean
       #      -ffdx`, which deletes ./target every job, so the target lives
       #      under the account's home, in a slot of a fixed pool
-      #      (.github/scripts/ci-cache-slot.sh: K slots, default 2 here, as in
-      #      qontinui-runner: B/2 = 12 GiB per entry, where 4 slots would
+      #      (.github/scripts/ci-cache-slot.sh: K slots, default 2 here:
+      #      B/2 = 12 GiB per entry, where 4 slots would
       #      leave B/4; tune with repo var CI_CACHE_SLOTS after measuring a
       #      warm slot. The root's total is bounded by B, default 24 GiB, repo
       #      var CI_CACHE_BUDGET_GIB), and ./target is a symlink to it: the
