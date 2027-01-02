@@ -144,7 +144,7 @@ check "(iv) then its own entry is reset" '[ -d "$R/slot-1/target" ] && [ ! -e "$
 l3=$(printf '%s\n' "$o" | grep -n 'evicted slot-3' | cut -d: -f1)
 lo=$(printf '%s\n' "$o" | grep -n 'persistent target reset' | cut -d: -f1)
 check "(iv) others are evicted BEFORE its own reset (lines ${l3:-none} < ${lo:-none})" '[ -n "$l3" ] && [ -n "$lo" ] && [ "$l3" -lt "$lo" ]'
-check "(iv) the locked slot is logged as kept" 'printf "%s\n" "$o" | grep -q "kept slot-0: locked"'
+check "(iv) the locked slot is logged as kept" 'grep -q "kept slot-0: locked" <<< "$o"'
 
 R="$T/iv3"; mkdir -p "$R"
 blob "$R/slot-1/target/a" 100
@@ -182,7 +182,7 @@ check "(v) fresh legacy dir kept" '[ -f "$R/nawa-org-3/target/a" ]'
 check "(v) slot-* never reaped as legacy" '[ -f "$R/slot-7/target/a" ]'
 check "(v) a *.lock file is kept" '[ -f "$R/stray.lock" ]'
 check "(v) a symlink is kept and its target untouched" '[ -L "$R/a-link" ] && [ -f "$T/outside/keep" ]'
-check "(v) each reap is logged" 'printf "%s\n" "$o" | grep -q "legacy: removed nawa-org-1" && printf "%s\n" "$o" | grep -q "legacy: removed nawa-org-2" && printf "%s\n" "$o" | grep -q "legacy: kept nawa-org-3"'
+check "(v) each reap is logged" 'grep -q "legacy: removed nawa-org-1" <<< "$o" && grep -q "legacy: removed nawa-org-2" <<< "$o" && grep -q "legacy: kept nawa-org-3" <<< "$o"'
 
 # An old legacy dir that a live process is using (cwd or an open fd) is kept,
 # by both scans: GNU find (the default) and the readlink loop (no GNU find).
@@ -211,7 +211,7 @@ for mode in find loop; do
   check "(v/$mode) an old legacy dir that is some process's cwd is kept" '[ -f "$R/nawa-org-4/target/a" ]'
   check "(v/$mode) an old legacy dir holding a process's open fd is kept" '[ -f "$R/nawa-org-5/target/a" ]'
   check "(v/$mode) ...while an old unused one beside them is removed" '[ ! -e "$R/nawa-org-6" ]'
-  check "(v/$mode) the in-use keep is logged with its pid" 'printf "%s\n" "$o" | grep -qE "legacy: kept-in-use nawa-org-4 \(in use: pid [0-9]+ has "'
+  check "(v/$mode) the in-use keep is logged with its pid" 'grep -qE "legacy: kept-in-use nawa-org-4 \(in use: pid [0-9]+ has " <<< "$o"'
   check "(v/$mode) the scan's temp file is removed ($left_before before, $left_after after)" '[ "$left_after" -le "$left_before" ]'
 done
 
@@ -221,7 +221,7 @@ blob "$R/nawa-org-7/target/a" 10
 find "$R" -mindepth 1 -depth -exec touch -d '2 days ago' {} +
 o=$(CI_CACHE_SLOT_PROC_ROOT="$T/no-such-proc" run_select "$R")
 check "(v) an unscannable /proc keeps an old legacy dir" '[ -f "$R/nawa-org-7/target/a" ]'
-check "(v) ...and says its use is UNKNOWN" 'printf "%s\n" "$o" | grep -q "legacy: kept-in-use nawa-org-7 (its use is UNKNOWN"'
+check "(v) ...and says its use is UNKNOWN" 'grep -q "legacy: kept-in-use nawa-org-7 (its use is UNKNOWN" <<< "$o"'
 
 # --- a symlinked slot never carries a removal outside the root ---
 R="$T/s3"; mkdir -p "$R"
@@ -287,7 +287,7 @@ o=$(
   ci_cache_slot_select --root "$R" --budget-gib 32 --entry-bound-gib 40
   if { true >&9; } 2>/dev/null; then echo "FD9_STILL_OPEN"; fi
 )
-check "(holder) the step shell closes fd 9 after handing it off" '! printf "%s\n" "$o" | grep -q FD9_STILL_OPEN'
+check "(holder) the step shell closes fd 9 after handing it off" '! grep -q FD9_STILL_OPEN <<< "$o"'
 if flock -n "$R/slot-0.lock" true; then held=no; else held=yes; fi
 check "(holder) slot-0 stays locked after the step shell exits" '[ "$held" = yes ]'
 kill "$worker"; wait "$worker" 2>/dev/null
