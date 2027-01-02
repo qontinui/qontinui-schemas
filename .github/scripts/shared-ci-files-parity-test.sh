@@ -13,6 +13,8 @@ peer() {
   mkdir -p "$T/peer/.github/scripts"
   cp "$root/.github/scripts/ci-cache-slot.sh" "$T/peer/.github/scripts/ci-cache-slot.sh"
   cp "$root/.github/scripts/ci-cache-slot-test.sh" "$T/peer/.github/scripts/test-ci-cache-slot.sh"
+  cp "$root/.github/scripts/ci-target-sources.py" "$T/peer/.github/scripts/ci-target-sources.py"
+  cp "$root/.github/scripts/ci-target-sources-test.sh" "$T/peer/.github/scripts/ci-target-sources-test.sh"
 }
 
 expect() {
@@ -33,6 +35,11 @@ expect 0 "identical copies are equal"
 echo "# drift" >>"$T/peer/.github/scripts/test-ci-cache-slot.sh"
 expect 1 "a changed peer copy differs"
 
+peer
+echo "# drift" >>"$T/peer/.github/scripts/ci-target-sources.py"
+expect 1 "a changed ci-target-sources.py differs"
+
+echo "# drift" >>"$T/peer/.github/scripts/test-ci-cache-slot.sh"
 rm "$T/peer/.github/scripts/ci-cache-slot.sh"
 expect 2 "a missing peer file is unknown, even beside a difference"
 
