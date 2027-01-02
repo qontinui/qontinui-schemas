@@ -50,7 +50,9 @@ aged() { git -C "$T/$1" add -A; find "$T/$1" -path "$T/$1/.git" -prune -o -type 
 begin() { out=$(cd "$T/$1" && python3 -I -B "$SUT" target 2>&1); }
 build() { out=$(cd "$T/$1" && cargo test -v --offline --test t --test d --test m -- --nocapture 2>&1); }
 job() { begin "$1"; build "$1"; }
-says() { printf '%s\n' "$out" | grep -Fq -- "$1"; }
+# Not a pipe: grep -q stops reading at a match, and pipefail then reports the
+# writer's broken pipe as a miss.
+says() { grep -Fq -- "$1" <<< "$out"; }
 fresh_slot() { rm -rf "$T/target"; mkdir "$T/target"; }
 
 # The control: without the script the second checkout is served the first's.
