@@ -19,6 +19,8 @@
 #   # but is not a required context.
 #   ./replay-landability-classifier.sh qontinui/qontinui-runner \
 #       0a76247ded0b6e0f25549512e320d62f284d895a
+#   # GitHub no longer finds this commit (HTTP 422, seen 2027-01-02). Use any
+#   # PR head on which a required check and that advisory one are both red.
 #
 #   # must print: ok (green on every required context)
 #   ./replay-landability-classifier.sh qontinui/qontinui-runner \
@@ -55,7 +57,7 @@ all_checks="$(printf '%s\n%s\n' "$check_table" "$status_table" | tr -d '\r')"
 red_list=""; pending_list=""
 while IFS= read -r ctx; do
   [ -n "$ctx" ] || continue
-  st="$(printf '%s\n' "$all_checks" | awk -F'\t' -v c="$ctx" '$1 == c { print $2; exit }')"
+  st="$(awk -F'\t' -v c="$ctx" '$1 == c { print $2; exit }' <<< "$all_checks")"
   case "${st:-pending}" in
     success) ;;
     red)     red_list="${red_list}${red_list:+, }${ctx}" ;;

@@ -301,12 +301,21 @@ jobs:
         run: |
           set -euo pipefail
           run_gate=false
-          changed=""
+          # --no-renames lists a moved file under its old name too, and -z keeps
+          # any name intact. From a file, not through a pipe: `grep -q` stops
+          # reading at the first match, the writer can then fail on the closed
+          # pipe, and pipefail would make the match read as none. The gate would
+          # be skipped and green.
+          changed_list="$RUNNER_TEMP/consumer-gate-changed"
+          : > "$changed_list"
           case "$EVENT_NAME" in
             pull_request)
-              changed="$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")"
-              if printf '%s\n' "$changed" | grep -qE '^(rust/|rust-vision-core/|code-graph/|rust-runner-client/|Cargo\.toml$|Cargo\.lock$|\.github/workflows/runner-consumer-check\.yml$)'; then
+              git diff --no-renames --name-only -z "$BASE_SHA" "$HEAD_SHA" > "$changed_list"
+              if grep -qzE '^(rust/|rust-vision-core/|code-graph/|rust-runner-client/|Cargo\.toml$|Cargo\.lock$|\.github/workflows/runner-consumer-check\.yml$)' "$changed_list"; then
                 run_gate=true
+              elif [ "$?" -ne 1 ]; then
+                echo "::error::Could not search the list of changed files, so the gate cannot be skipped."
+                exit 1
               fi
               ;;
             push)
@@ -324,9 +333,7 @@ jobs:
           esac
           echo "run_gate=$run_gate" >> "$GITHUB_OUTPUT"
           echo "event=$EVENT_NAME run_gate=$run_gate"
-          if [ -n "$changed" ]; then
-            printf '%s\n' "$changed" | sed 's/^/  changed: /'
-          fi
+          tr '\0' '\n' < "$changed_list" | sed 's/^/  changed: /'
 
       # ----------------------------------------------------------------
       # LEG 1 — ALWAYS (when the gate runs at all). Compile the consumer
@@ -766,8 +773,7 @@ jobs:
             while IFS= read -r ctx; do
               [ -n "$ctx" ] || continue
               # A required context with no run AT ALL is pending, not green.
-              st="$(printf '%s\n' "$all_checks" \
-                    | awk -F'\t' -v c="$ctx" '$1 == c { print $2; exit }')"
+              st="$(awk -F'\t' -v c="$ctx" '$1 == c { print $2; exit }' <<< "$all_checks")"
               case "${st:-pending}" in
                 success) ;;
                 red)     red_list="${red_list}${red_list:+, }${ctx}" ;;
@@ -1246,6 +1252,8 @@ jobs:
   # emits it on a breaking PR with a pending/red declared adaptation, so
   # without this job nothing would exercise a change to the script until that
   # rare red was already wrong. Deliberately NOT in consumer-gate's `needs`.
+  # Its second step tests the path predicate of consumer-gate the same way: a
+  # change it misses would skip the gate and leave it green.
   # ------------------------------------------------------------------
   consumer-verdict-annotation-test:
     if: github.event_name == 'pull_request'
@@ -1254,3 +1262,5 @@ jobs:
       - uses: actions/checkout@v5
       - name: The consumer verdict annotation's lines and refusals
         run: bash .github/scripts/test-consumer-verdict-annotation.sh
+      - name: The gate's path predicate, on short and very long file lists
+        run: bash .github/scripts/test-consumer-gate-path-predicate.sh
